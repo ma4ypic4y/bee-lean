@@ -347,9 +347,10 @@ impl Kernel {
         two(n, if i == NONE32 { CLOSED } else { self.cl.chain.var(i) })
     }
     /// The lowest loose variable of n from d on, NONE32: it has none.
+    #[inline(always)]
     fn low(&self, n: u32, d: u32) -> u32 {
         let r = nd(n);
-        if r.range as u32 <= d {
+        if r.bound_by(d) {
             return NONE32;
         }
         if r.flags & F_WIDE == 0 {
@@ -360,6 +361,12 @@ impl Kernel {
         if r.tag == BVAR {
             return if r.a >= d { r.a } else { NONE32 };
         }
+        self.low_wide(n, d)
+    }
+    // Only wide composite expressions need the recursive frame and memo table.
+    #[inline(never)]
+    fn low_wide(&self, n: u32, d: u32) -> u32 {
+        let r = nd(n);
         if crate::engine::sp_now() < unsafe { SP_MIN } {
             limit("too deep")
         }
@@ -371,10 +378,12 @@ impl Kernel {
             NONE32 => NONE32,
             i => i - 1,
         };
+        // No child can supply an eligible index below d.
+        let min_next = |i: u32, next: &dyn Fn() -> u32| if i == d { d } else { i.min(next()) };
         let i = match r.tag {
-            APP => self.low(r.a, d).min(self.low(r.b, d)),
-            LAM | PI => self.low(r.a, d).min(under(r.b)),
-            LET => self.low(r.a, d).min(self.low(r.b, d)).min(under(r.c)),
+            APP => min_next(self.low(r.a, d), &|| self.low(r.b, d)),
+            LAM | PI => min_next(self.low(r.a, d), &|| under(r.b)),
+            LET => min_next(min_next(self.low(r.a, d), &|| self.low(r.b, d)), &|| under(r.c)),
             PROJ => self.low(r.c, d),
             _ => limit("a node with variables of a kind that has none"),
         };
@@ -400,7 +409,14 @@ impl Kernel {
         // the variables that matter; bit 0 is the pair of cells at hand
         let mut m = r.mask >> r.mask.trailing_zeros();
         let (mut x, mut y) = (old, new);
+        // Rechecking a small open term costs less than following a long
+        // chain of dependent let values. Exhaustion means a cache miss.
+        let mut budget = 32;
         loop {
+            if budget == 0 {
+                return false;
+            }
+            budget -= 1;
             let (a, b) = (&cells[x as usize], &cells[y as usize]);
             if m & 1 != 0 {
                 if a.dom != b.dom || a.val != b.val {
@@ -547,7 +563,7 @@ impl Kernel {
     fn app(&mut self, n: u32) -> W<()> {
         self.stack()?;
         tick(2);
-        let mut open = [0u32; RUN];
+        let mut open = [std::mem::MaybeUninit::<u32>::uninit(); RUN];
         let (mut k, mut m) = (0, n);
         let top = self.top();
         loop {
@@ -561,7 +577,7 @@ impl Kernel {
                 let x = self.audit_var(r, x);
                 x.tag != BVAR || !self.pair_var(r, x.a)
             } {
-                open[k & (RUN - 1)] = m;
+                open[k & (RUN - 1)].write(m);
                 k += 1;
             }
             let f = r.a;
@@ -582,7 +598,9 @@ impl Kernel {
             m = f;
         }
         if k != 0 {
-            self.arguments(n, &open[..k])
+            // Every increment of k follows a write at that index. We stop
+            // before a further iteration once k reaches RUN.
+            self.arguments(n, unsafe { open[..k].assume_init_ref() })
         } else {
             Ok(())
         }
@@ -1172,7 +1190,8 @@ impl Kernel {
     /// environment, or the cell.
     #[inline(always)]
     fn half(&self, x: Cl, key: &mut Key, n: &mut usize, all: &mut u32) -> Option<(bool, u32)> {
-        if is_ctx(x.e) || x.n == 0 || x.e == 0 {
+        // Environment IDs are multiples of EU. Zero and all context IDs form a prefix.
+        if x.e <= ctx_env(DEPTH) || x.n == 0 {
             let v = self.word([x.n, x.e], all);
             return if v == NONE { None } else { Some((false, (v >> 32) as u32)) };
         }
@@ -1230,7 +1249,9 @@ impl Kernel {
 /// A question: two nodes with a word each, what kinds the two words are and the length; then slots, a node and a cell
 /// in each word; zeros.
 const HEAD: usize = 3;
-const WORDS: usize = 16;
+// Keep an entire key in one 64-byte cache line. Longer questions
+// take the uncached path in equal_slow. No payload is truncated.
+const WORDS: usize = 8;
 type Key = [u64; WORDS];
 /// No variable, no node.
 const NONE32: u32 = u32::MAX;
@@ -1240,23 +1261,55 @@ const NONE: u64 = u64::MAX;
 fn two(a: u32, b: u32) -> u64 {
     a as u64 | (b as u64) << 32
 }
-const PLACES: usize = if cfg!(tiny) { 2 } else { 1 << 17 };
+const PLACES: usize = if cfg!(tiny) { 2 } else { 1 << 20 };
 /// Questions of this run that were answered with yes; all zero: none (a question has a length). An entry is compared
 /// whole.
-static mut ASKED: [Key; PLACES] = [[0; WORDS]; PLACES];
+#[repr(align(64))]
+struct AlignedKeys([Key; PLACES]);
+static mut ASKED: AlignedKeys = AlignedKeys([[0; WORDS]; PLACES]);
 #[inline(always)]
 fn place(key: &Key) -> &'static mut Key {
-    let mut h = 0u64;
-    for &w in key {
-        h = unsafe { std::arch::x86_64::_mm_crc32_u64(h, w) }
+    // Every occupied word must match, including the length and era.
+    use std::arch::x86_64::_mm_crc32_u64;
+    // Fold the padded halves before hashing. Even if two different
+    // questions select the same bucket, alike checks every occupied word.
+    let mut h = 0;
+    for i in 0..4 {
+        h = unsafe { _mm_crc32_u64(h, key[i] ^ key[i + 4]) };
     }
-    unsafe { &mut *std::ptr::addr_of_mut!(ASKED[h as usize & (PLACES - 1)]) }
+    unsafe { &mut *std::ptr::addr_of_mut!(ASKED.0[h as usize & (PLACES - 1)]) }
 }
 #[inline(always)]
 fn alike(a: &Key, b: &Key) -> bool {
-    let mut d = 0;
-    for i in 0..WORDS {
-        d |= a[i] ^ b[i]
+    // The first four words include the length. Both keys are zero-padded,
+    // so once this group matches a short question has no remaining payload.
+    if a[..4] != b[..4] {
+        return false;
     }
-    d == 0
+    if a[2] >> 32 <= 4 {
+        return true;
+    }
+    a[4..] == b[4..]
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::{alike, Key, HEAD, WORDS};
+
+    #[test]
+    fn exact_even_on_bucket_collision() {
+        for len in HEAD..=WORDS {
+            let mut a: Key = [0; WORDS];
+            a[2] = (len as u64) << 32;
+            assert!(alike(&a, &a));
+            for i in 0..len {
+                let mut b = a;
+                b[i] ^= 1;
+                assert!(!alike(&a, &b));
+            }
+            let mut b = a;
+            b[2] = (if len == HEAD { HEAD + 1 } else { len - 1 } as u64) << 32;
+            assert!(!alike(&a, &b));
+        }
+    }
 }

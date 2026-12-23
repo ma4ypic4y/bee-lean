@@ -16,7 +16,7 @@ use std::ptr::{addr_of, addr_of_mut};
 // The build with small tables fills and empties these all the time
 const OB: usize = if TINY { 1500 } else { 1 << 25 }; // words of code
 const PB: u32 = if TINY { 3 } else { 20 }; // places for programs
-const MB: u32 = if TINY { 2 } else { 20 }; // places of the memos of levels and of lifts
+const MB: u32 = if TINY { 2 } else { 19 }; // places of the memos of levels and of lifts
 const LB: u32 = if TINY { 2 } else { 16 }; // of the memo of closed patterns
 const TOP: usize = 64; // cells 0..64: the arguments of f from the end; then T, then what stands inside it
 /// A memo of what was found equal. `key` 0: empty (no node, no list with an entry here has the number 0).

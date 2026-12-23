@@ -1281,6 +1281,27 @@ fn to_dec_rec(n: &Nat, powers: &mut Vec<Nat>) -> String {
 }
 
 impl Nat {
+    /// Visit every limb. Explicit blocks avoid a branch per word in cold-profile builds.
+    #[inline(never)]
+    pub(crate) fn literal_digest(&self) -> u64 {
+        use std::arch::x86_64::_mm_crc32_u64;
+        let mut h = self.limbs.len() as u64;
+        let mut blocks = self.limbs.chunks_exact(16);
+        // SSE4.2 is part of the checker's x86-64-v3 target.
+        unsafe {
+            for b in &mut blocks {
+                macro_rules! fold {
+                    ($($i:literal),*) => { $(h = _mm_crc32_u64(h, b[$i]);)* };
+                }
+                fold!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+            }
+            for &x in blocks.remainder() {
+                h = _mm_crc32_u64(h, x);
+            }
+        }
+        h
+    }
+
     pub fn limb_count(&self) -> usize {
         self.limbs.len()
     }
@@ -1591,8 +1612,22 @@ impl Nat {
             return Nat { limbs: Vec::new() };
         }
         let mut out = long.clone();
-        for i in 0..short.len() {
+        // Use the common prefix only. The remainder of the longer operand is unchanged.
+        let mut i = 0;
+        while short.len() - i >= 4 {
+            use std::arch::x86_64::*;
+            // Both slices contain the next four limbs. No alignment is assumed.
+            unsafe {
+                let p = out.as_mut_ptr().add(i).cast::<__m256i>();
+                let x = _mm256_loadu_si256(p);
+                let y = _mm256_loadu_si256(short.as_ptr().add(i).cast::<__m256i>());
+                _mm256_storeu_si256(p, _mm256_or_si256(x, y));
+            }
+            i += 4;
+        }
+        while i < short.len() {
             out[i] |= short[i];
+            i += 1;
         }
         trim(&mut out);
         Nat { limbs: out }
@@ -1604,8 +1639,22 @@ impl Nat {
             return Nat { limbs: Vec::new() };
         }
         let mut out = long.clone();
-        for i in 0..short.len() {
+        // Use the common prefix only. The remainder of the longer operand is unchanged.
+        let mut i = 0;
+        while short.len() - i >= 4 {
+            use std::arch::x86_64::*;
+            // Both slices contain the next four limbs. No alignment is assumed.
+            unsafe {
+                let p = out.as_mut_ptr().add(i).cast::<__m256i>();
+                let x = _mm256_loadu_si256(p);
+                let y = _mm256_loadu_si256(short.as_ptr().add(i).cast::<__m256i>());
+                _mm256_storeu_si256(p, _mm256_xor_si256(x, y));
+            }
+            i += 4;
+        }
+        while i < short.len() {
             out[i] ^= short[i];
+            i += 1;
         }
         trim(&mut out);
         Nat { limbs: out }
@@ -1987,4 +2036,52 @@ print("OK", n)
             done += n;
         }
     }
+}
+
+#[test]
+fn limb_boundaries_match_scalar() {
+    let make = |n: usize, seed: u64| Nat {
+        limbs: (0..n).map(|i| seed.rotate_left(i as u32) | 1).collect(),
+    };
+    for n in 0..=65 {
+        let a = make(n, 0x8192_a3b4_c5d6_e7f8);
+        let expected = a.limbs.iter().fold(n as u64, |h, &x| unsafe {
+            std::arch::x86_64::_mm_crc32_u64(h, x)
+        });
+        assert_eq!(a.literal_digest(), expected);
+        for m in 0..=65 {
+            let b = make(m, 0x1010_ffa0_344a_bc3a);
+            for (lhs, rhs) in [(&a, &b), (&a, &a)] {
+                let mut or = Vec::new();
+                let mut xor = Vec::new();
+                for i in 0..lhs.limbs.len().max(rhs.limbs.len()) {
+                    let x = lhs.limbs.get(i).copied().unwrap_or(0);
+                    let y = rhs.limbs.get(i).copied().unwrap_or(0);
+                    or.push(x | y);
+                    xor.push(x ^ y);
+                }
+                trim(&mut or);
+                trim(&mut xor);
+                assert_eq!(lhs.or(rhs).limbs, or);
+                assert_eq!(lhs.xor(rhs).limbs, xor);
+            }
+        }
+    }
+}
+
+#[test]
+fn kernel_power_limits() {
+    use crate::native::{pow, Long};
+    let n = Nat::from_u64;
+    let max = u32::MAX as u64;
+    for base in [0, 1] {
+        assert!(matches!(pow(&n(base), &n(0)), Long::Is(v) if v == n(1)));
+        for e in [1, 1 << 24, (1 << 24) + 1, max] {
+            assert!(matches!(pow(&n(base), &n(e)), Long::Is(v) if v == n(base)));
+        }
+        assert!(matches!(pow(&n(base), &n(max + 1)), Long::Refused));
+        assert!(matches!(pow(&n(base), &n(1).shl(64)), Long::Refused));
+    }
+    assert!(matches!(pow(&n(2), &n(10)), Long::Is(v) if v == n(1024)));
+    assert!(matches!(pow(&n(2), &n((1 << 24) + 1)), Long::Over));
 }

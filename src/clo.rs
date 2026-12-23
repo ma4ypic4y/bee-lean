@@ -39,7 +39,7 @@ pub struct Cell {
     pub node: u32,
 }
 /// Deepest context; deeper is exit 2.
-pub const DEPTH: usize = 1 << 16;
+pub const DEPTH: usize = 96 * 1024;
 pub const SLOTS: *mut [u32; 2] = INFO_END as *mut [u32; 2];
 // `--cfg tiny`: just enough for the small tests (app-lam 4,000 environments, beta-ladder 2,001,002 slots); a file that
 // makes more in one declaration ends at the limit, exit 2

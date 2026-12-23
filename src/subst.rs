@@ -32,10 +32,16 @@ impl Kernel {
         r
     }
 
+    #[inline(always)]
     fn inst_go(&mut self, e: ExprId, vs: &[ExprId], off: u32, memo: &mut Dmemo) -> ExprId {
         if self.ex.loose(e) <= off {
             return e;
         }
+        self.inst_go_open(e, vs, off, memo)
+    }
+
+    #[inline(never)]
+    fn inst_go_open(&mut self, e: ExprId, vs: &[ExprId], off: u32, memo: &mut Dmemo) -> ExprId {
         let n = self.node(e);
         if let Node::BVar(i) = n {
             let i = i - off;
@@ -130,10 +136,16 @@ impl Kernel {
         self.dm_abs = memo;
         r
     }
+    #[inline(always)]
     fn abs_go(&mut self, e: ExprId, fs: &[ExprId], off: u32, memo: &mut Dmemo) -> ExprId {
         if !self.ex.has_fvar(e) && self.ex.loose(e) <= off {
             return e;
         }
+        self.abs_go_open(e, fs, off, memo)
+    }
+
+    #[inline(never)]
+    fn abs_go_open(&mut self, e: ExprId, fs: &[ExprId], off: u32, memo: &mut Dmemo) -> ExprId {
         match self.node(e) {
             Node::BVar(i) => return self.mk_bvar(i + fs.len() as u32), // i >= off here
             Node::FVar(..) => {

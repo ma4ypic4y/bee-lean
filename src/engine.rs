@@ -691,7 +691,7 @@ impl Kernel {
         let mut vs = vec![0; v.len as usize];
         for i in 0..v.len {
             let used =
-                i < r.range as u32 && (r.flags & F_WIDE != 0 || i < crate::heap::MASK_BITS && r.mask >> i & 1 != 0);
+                i < r.extent() && (r.flags & F_WIDE != 0 || i < crate::heap::MASK_BITS && r.mask >> i & 1 != 0);
             vs[(v.len - 1 - i) as usize] = if used {
                 let [n, e] = entry(x.e, i);
                 self.plain_force(Cl { n, e, k: 0 }, memo)?

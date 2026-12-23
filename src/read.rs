@@ -810,10 +810,6 @@ impl Kernel {
     fn read_again(&mut self, t: &mut Tables, w: &mut Window) -> R<()> {
         let (place, names, levels) = t.block;
         let first = self.facts.done.max(crate::heap::id_of(1));
-        crate::heap::clear(
-            crate::facts::pib(first) as usize,
-            crate::heap::number_of(self.ex.nfile - first) as usize * 4,
-        );
         self.ex.drop_file(first);
         self.facts.unknown = 0;
         self.ex.dedup = true;
@@ -937,7 +933,11 @@ impl Kernel {
         }
         let _ = l.write_all(bytes(crate::heap::NODES, n + 1));
         let _ = l.write_all(bytes(crate::heap::LPSETS, n + 1));
-        let _ = l.write_all(bytes(crate::facts::PIB, n + 1));
+        // Preserve the reader dump format without a resident table of Pi bodies.
+        for r in unsafe { std::slice::from_raw_parts(crate::heap::NODES, n + 1) } {
+            let body = if r.tag == crate::heap::PI { r.b } else { 0 };
+            let _ = l.write_all(&body.to_ne_bytes());
+        }
         let _ = l.flush();
     }
 }

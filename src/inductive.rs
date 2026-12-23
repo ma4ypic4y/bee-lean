@@ -553,6 +553,22 @@ impl Kernel {
                                             );
                                         }
                                     }
+                                    // A container can be phantom, in which case scanning its constructors
+                                    // will never revisit a direct recursive argument. Check its parameter
+                                    // prefix here with the same relation as a direct recursive field.
+                                    let n = ctx.pvars.len();
+                                    if n != 0 {
+                                        for &arg in &args[..np] {
+                                            let (h, xs) = self.spine(arg);
+                                            if let Node::Const(name, _) = self.node(h) {
+                                                if ctx.block_set.contains(&name)
+                                                    && (xs.len() < n || !self.same_terms(&xs[..n], &ctx.pvars))
+                                                {
+                                                    return reject("nonuniform parameter in nested recursive argument");
+                                                }
+                                            }
+                                        }
+                                    }
                                     self.ensure_aux(ctx, head, ls, &args)?;
                                     nested = true;
                                 }
