@@ -1590,6 +1590,19 @@ impl Nat {
             }
         }
     }
+    /// Lean admits a 32-bit exponent. For bases zero and one the result
+    /// stays bounded even beyond our general exponent budget.
+    pub fn kernel_pow(&self, exponent: &Nat) -> Option<Nat> {
+        let e = u32::try_from(exponent.to_u64()?).ok()?;
+        if e == 0 {
+            return Some(Nat::from_u64(1));
+        }
+        if self.bits() <= 1 {
+            return Some(self.clone());
+        }
+        (e <= 1 << 24).then(|| self.pow(e))
+    }
+
     pub fn pow(&self, e: u32) -> Nat {
         Nat { limbs: pow_slices(&self.limbs, e) }
     }
@@ -2071,17 +2084,16 @@ fn limb_boundaries_match_scalar() {
 
 #[test]
 fn kernel_power_limits() {
-    use crate::native::{pow, Long};
     let n = Nat::from_u64;
     let max = u32::MAX as u64;
     for base in [0, 1] {
-        assert!(matches!(pow(&n(base), &n(0)), Long::Is(v) if v == n(1)));
+        assert_eq!(n(base).kernel_pow(&n(0)), Some(n(1)));
         for e in [1, 1 << 24, (1 << 24) + 1, max] {
-            assert!(matches!(pow(&n(base), &n(e)), Long::Is(v) if v == n(base)));
+            assert_eq!(n(base).kernel_pow(&n(e)), Some(n(base)));
         }
-        assert!(matches!(pow(&n(base), &n(max + 1)), Long::Refused));
-        assert!(matches!(pow(&n(base), &n(1).shl(64)), Long::Refused));
+        assert_eq!(n(base).kernel_pow(&n(max + 1)), None);
+        assert_eq!(n(base).kernel_pow(&n(1).shl(64)), None);
     }
-    assert!(matches!(pow(&n(2), &n(10)), Long::Is(v) if v == n(1024)));
-    assert!(matches!(pow(&n(2), &n((1 << 24) + 1)), Long::Over));
+    assert_eq!(n(2).kernel_pow(&n(10)), Some(n(1024)));
+    assert_eq!(n(2).kernel_pow(&n((1 << 24) + 1)), None);
 }

@@ -7,7 +7,6 @@ use crate::heap::*;
 use crate::info::*;
 use crate::kernel::*;
 use crate::nat::Nat;
-use crate::native::Long;
 use std::arch::x86_64::*;
 use std::rc::Rc;
 
@@ -18,8 +17,9 @@ const M_FULL: u8 = 1;
 /// remembered. (tiny: all of them, for the small tests)
 const READ_ON: u8 = if cfg!(tiny) { 0 } else { 24 };
 const M_STEP: u8 = 2;
-/// The answer of a power or shift that is not computed (native.rs): it neither reduces nor unfolds.
+/// Native reduction is unavailable for this power or shift.
 pub const STUCK: u32 = 0;
+const BIG_SHIFT: u64 = 1 << 24;
 
 #[inline(always)]
 fn built(n: u32) -> Clo {
@@ -1089,29 +1089,22 @@ impl Kernel {
             O_BLE => {
                 return Some(if (*a).cmp(&b) != std::cmp::Ordering::Greater { self.en.k.tru } else { self.en.k.fals })
             }
-            O_SHL | O_POW => match self.e_long(op, &a, &b) {
-                Some(v) => v,
-                None => return Some(STUCK),
+            O_SHL if a.is_zero() => Nat::from_u64(0),
+            O_SHL => match b.to_u64() {
+                Some(s) if s <= BIG_SHIFT => a.shl(s),
+                _ => return Some(STUCK),
             },
             O_SHR => match b.to_u64() {
                 Some(s) if s < a.bits() => a.shr(s),
                 _ => Nat::from_u64(0),
             },
+            O_POW => match a.kernel_pow(&b) {
+                Some(value) => value,
+                None => return Some(STUCK),
+            },
             _ => return None,
         };
         Some(self.mk_nat(v))
-    }
-    /// A power or a shift to the left, if it is one that is computed.
-    #[inline(never)]
-    fn e_long(&mut self, op: u8, a: &Nat, b: &Nat) -> Option<Nat> {
-        match if op == O_POW { crate::native::pow(a, b) } else { crate::native::shl(a, b) } {
-            Long::Is(v) => Some(v),
-            Long::Refused => None,
-            Long::Over => {
-                self.ex.unknown = true;
-                None
-            }
-        }
     }
     fn e_op_name(&self, op: crate::prelude::Op) -> Option<u32> {
         self.pre.ops.iter().find(|(_, &o)| o == op).map(|(&n, _)| n)
