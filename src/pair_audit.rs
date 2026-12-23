@@ -291,7 +291,7 @@ impl Kernel {
                     0 => {
                         let a =
                             if self.judge_dice() % 3 == 0 { self.judge_tweak_var(a) } else { self.judge_tweak(a, 0) };
-                        if nd(a).range as usize > fs.len() {
+                        if nd(a).extent() as usize > fs.len() {
                             continue;
                         }
                         key = (a as u64) << 32 | key as u32 as u64
@@ -299,7 +299,7 @@ impl Kernel {
                     1 if !ctx => {
                         let b =
                             if self.judge_dice() % 3 == 0 { self.judge_tweak_var(b) } else { self.judge_tweak(b, 0) };
-                        if nd(b).range as usize > xs.len() {
+                        if nd(b).extent() as usize > xs.len() {
                             continue;
                         }
                         key = key >> 32 << 32 | b as u64

@@ -172,13 +172,13 @@ impl Kernel {
             let [a, s] = from[dice(from.len() as u32) as usize];
             let (n, m) = (a as u32, (a >> 32) as u32);
             let (r, q) = (nd(n), nd(m));
-            let p = r.range.max(q.range) as u32 + dice(5);
+            let p = r.extent().max(q.extent()) + dice(5);
             let low = |r: &Rec| if r.mask == 0 { 0 } else { r.mask.trailing_zeros() };
             // variable i lies at place b - i
             let mut env = |k: &mut Kernel, r: &Rec, b: u32, ls: u32| {
-                let (e, off) = k.cl.new_env(r.range as u32, ls);
-                for i in 0..r.range as u32 {
-                    *slot(off + r.range as u32 - 1 - i) = [0, b - i]
+                let (e, off) = k.cl.new_env(r.extent(), ls);
+                for i in 0..r.extent() {
+                    *slot(off + r.extent() - 1 - i) = [0, b - i]
                 }
                 e
             };
@@ -195,16 +195,16 @@ impl Kernel {
             // one slot changed: another place, or a closed term
             let (e, r, other) = if dice(2) == 0 { (x, r, y) } else { (y, q, x) };
             if r.range > 0 {
-                let (f, off) = self.cl.new_env(r.range as u32, crate::clo::env(e.e).ls);
-                for i in 0..r.range as u32 {
+                let (f, off) = self.cl.new_env(r.extent(), crate::clo::env(e.e).ls);
+                for i in 0..r.extent() {
                     *slot(off + i) = *slot(crate::clo::env(e.e).off + i)
                 }
-                let mut i = dice(r.range as u32);
+                let mut i = dice(r.extent());
                 if dice(3) != 0 {
                     i = low(r)
                 }
                 let c = id_of(1 + dice(self.ex.filed() as u32 - 1));
-                let v = slot(off + r.range as u32 - 1 - i);
+                let v = slot(off + r.extent() - 1 - i);
                 *v = if dice(2) == 0 && nd(c).range == 0 && nd(c).tag != BVAR { [c, 0] } else { [0, v[1] + 1] };
                 self.audit_pair(6, cl(e.n, f), other);
                 // and in both, where it is the same variable

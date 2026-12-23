@@ -25,7 +25,6 @@ mod level;
 mod memory;
 mod name;
 mod nat;
-mod native;
 mod pair;
 mod prelude;
 mod read;
@@ -56,11 +55,6 @@ fn check(path: &str) -> i32 {
     k.init_prelude();
     let code = match k.check_file(file) {
         Ok(()) => 0,
-        // "different" may come from an operation that was not computed (native.rs): no answer
-        Err(kernel::Stop::Reject(m)) if k.ex.unknown => {
-            eprintln!("decline: a number too long for us was not computed, and then: {m}");
-            2
-        }
         Err(kernel::Stop::Reject(m)) => {
             eprintln!("reject: {m}");
             1

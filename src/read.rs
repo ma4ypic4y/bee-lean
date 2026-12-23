@@ -109,12 +109,6 @@ fn as_u32(j: &Json, what: &str) -> R<u32> {
     }
     Ok(v)
 }
-/// A number that may be larger than ours without a fault of the file, and then means what the largest means: the height
-/// in a definition's hint (it only orders the unfolding) and the field of a projection (no structure has so many; one
-/// that is used is refused as a field that is not there).
-fn as_u32_or_most(j: &Json, what: &str) -> R<u32> {
-    Ok(as_nat(j, what)?.parse().unwrap_or(u32::MAX))
-}
 
 fn has(o: &[(String, Json)], k: &str) -> bool {
     o.iter().any(|(x, _)| x == k)
@@ -175,7 +169,7 @@ fn parse_hint(j: &Json) -> R<Hint> {
         },
         Json::Obj(o) => {
             check_keys(o, &["regular"], "def.hints")?;
-            Ok(Hint::Regular(as_u32_or_most(field(o, "regular"), "def.hints.regular")?))
+            Ok(Hint::Regular(as_u32(field(o, "regular"), "def.hints.regular")?))
         }
         _ => reject("def.hints: expected a string or an object"),
     }
@@ -403,7 +397,7 @@ impl Kernel {
                 let p = as_obj(field(o, "proj"), "proj")?;
                 check_keys(p, &["typeName", "idx", "struct"], "proj")?;
                 let s = self.name_ref(t, field(p, "typeName"))?;
-                let i = as_u32_or_most(field(p, "idx"), "proj.idx")?;
+                let i = as_u32(field(p, "idx"), "proj.idx")?;
                 let x = self.expr_ref(t, field(p, "struct"))?;
                 self.mk_proj(s, i, x)
             }
@@ -810,10 +804,6 @@ impl Kernel {
     fn read_again(&mut self, t: &mut Tables, w: &mut Window) -> R<()> {
         let (place, names, levels) = t.block;
         let first = self.facts.done.max(crate::heap::id_of(1));
-        crate::heap::clear(
-            crate::facts::pib(first) as usize,
-            crate::heap::number_of(self.ex.nfile - first) as usize * 4,
-        );
         self.ex.drop_file(first);
         self.facts.unknown = 0;
         self.ex.dedup = true;
@@ -937,7 +927,11 @@ impl Kernel {
         }
         let _ = l.write_all(bytes(crate::heap::NODES, n + 1));
         let _ = l.write_all(bytes(crate::heap::LPSETS, n + 1));
-        let _ = l.write_all(bytes(crate::facts::PIB, n + 1));
+        // Preserve the reader dump format without a resident table of Pi bodies.
+        for r in unsafe { std::slice::from_raw_parts(crate::heap::NODES, n + 1) } {
+            let body = if r.tag == crate::heap::PI { r.b } else { 0 };
+            let _ = l.write_all(&body.to_ne_bytes());
+        }
         let _ = l.flush();
     }
 }

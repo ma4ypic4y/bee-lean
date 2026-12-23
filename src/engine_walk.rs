@@ -39,7 +39,7 @@ impl Kernel {
                 x = Cl { n, e, k: 0 };
                 continue;
             }
-            if r.range as u32 <= x.k && (x.e == 0 || r.flags & F_LP == 0 || els(x.e) == 0) {
+            if r.bound_by(x.k) && (x.e == 0 || r.flags & F_LP == 0 || els(x.e) == 0) {
                 x.e = 0;
                 if r.range == 0 {
                     x.k = 0;

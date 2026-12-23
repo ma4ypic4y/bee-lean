@@ -35,7 +35,7 @@
 //!   exact on both sides (`pair`: the other side has to have the same number; `f_slow`); else `nargs()`, which counts.
 //! - `mask` (64 bits, narrow 8): the last bit is "this one or a higher one", and then F_WIDE is set, also after the
 //!   variable is bound. With F_WIDE the mask is not read (`f_node`, `f_known`).
-//! - `range` (full at 65,535): asked only whether it is 0; a node that would pass the end ends the program (heap.rs).
+//! - `range` (full at 65,535): only zero vs nonzero matters here.
 //! - `work` (full at 255): asked only whether it is at least `WORK`; it decides which pairs are remembered, never an
 //!   answer.
 //! - `Info.pmask` (64 bits, narrow 4): a bit that is missing says "not known to be a proof", and the argument is
@@ -323,7 +323,14 @@ impl Kernel {
         if !ROOT && w().pairs >= PAIRS {
             return broken("limit");
         }
-        let ((x, k), (y, l)) = (look2(x, over(kl), t), look2(y, kl as u32, t));
+        // In the regular walk, Kernel::one has already followed both BVAR chains.
+        // Audit also calls walk_eq directly on arbitrary pairs.
+        let ((x, k), (y, l)) = if ROOT && !cfg!(any(audit, flow_audit)) {
+            debug_assert!(nd(x as u32).tag != BVAR && nd(y as u32).tag != BVAR);
+            ((x, over(kl)), (y, kl as u32))
+        } else {
+            (look2(x, over(kl), t), look2(y, kl as u32, t))
+        };
         let s = self.pair::<true>(BASE, x as u32, over(x), y as u32, over(y), (k as u64) << 32 | l as u64, t, sp!());
         if s.is_null() {
             return false;

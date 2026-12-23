@@ -17,19 +17,12 @@ pub fn lpset(n: u32) -> u32 {
     debug_assert!(is_file(n));
     unsafe { *lps(n) }
 }
-/// By file node: the body if the node is a PI, else 0.
-pub const PIB: *mut u32 = 0x3000_0000_0000 as *mut u32;
-#[inline(always)]
-pub const fn pib(id: u32) -> *mut u32 {
-    entry_of(PIB, id)
-}
 /// The reader's templates (`read_fast`): from the pattern of 32 bytes to the shape of the line, 0: none. Touched in a
 /// few pages only.
 pub const CLASS: *mut u8 = (0x3000_0000_0000u64 + (16 << 30)) as *mut u8;
 
 pub fn map_facts() {
-    // PIB can be read for every u32
-    map_fixed(PIB as usize, 20 << 30);
+    map_fixed(CLASS as usize, 1usize << 32);
 }
 
 /// Interned sets of parameter names, each sorted by id. Equal numbers: equal sets, and the other way round.
@@ -185,7 +178,7 @@ impl Kernel {
         self.facts.lp.within.insert(key, b);
         b
     }
-    /// What the plain reader owes to a node it has just made: td, the set of parameters, `PIB`.
+    /// What the plain reader owes to a node it has just made: td and the set of parameters.
     pub fn node_facts(&mut self, n: u32) {
         let r = nd(n);
         let s = if r.flags & F_LP == 0 {
@@ -205,7 +198,6 @@ impl Kernel {
         };
         unsafe {
             *lps(n) = s;
-            *pib(n) = if r.tag == PI { r.b } else { 0 };
         }
         self.set_types(n, n + NU);
     }
@@ -213,7 +205,8 @@ impl Kernel {
     #[inline(always)]
     pub fn app_td(f: &Rec) -> u32 {
         if f.flags & F_TD != 0 {
-            unsafe { *pib(f.c) }
+            let t = nd(f.c);
+            if t.tag == PI { t.b } else { 0 }
         } else {
             0
         }
@@ -238,8 +231,11 @@ impl Kernel {
                 LET => r.c,
                 _ => continue,
             };
-            if nd(body).range >= RANGE_MAX {
-                limit(&format!("AUDIT: the binder {n} over a full range"))
+            if nd(body).range == RANGE_MAX {
+                let left = nd(body).extent() - 1;
+                if (r.range as u32) < left.min(RANGE_MAX as u32) {
+                    limit("AUDIT: truncated binder range")
+                }
             }
         }
         if !self.facts.alone {

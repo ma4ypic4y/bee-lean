@@ -3,7 +3,6 @@ use crate::env::{Kind, QuotKind};
 use crate::heap::{Node, NONE};
 use crate::kernel::*;
 use crate::nat::Nat;
-use crate::native::Long;
 use crate::prelude::Op;
 use std::rc::Rc;
 
@@ -298,19 +297,24 @@ impl Kernel {
             Op::Land => a.and(&b),
             Op::Lor => a.or(&b),
             Op::Xor => a.xor(&b),
-            Op::ShiftLeft | Op::Pow => {
-                match if op == Op::Pow { crate::native::pow(&a, &b) } else { crate::native::shl(&a, &b) } {
-                    Long::Is(v) => v,
-                    Long::Refused => return Ok(None),
-                    Long::Over => {
-                        self.ex.unknown = true;
+            Op::ShiftLeft => {
+                if a.is_zero() {
+                    Nat::from_u64(0)
+                } else {
+                    let Some(s) = b.to_u64() else { return Ok(None) };
+                    if s > (1u64 << 24) {
                         return Ok(None);
                     }
+                    a.shl(s)
                 }
             }
             Op::ShiftRight => match b.to_u64() {
                 Some(s) if s < a.bits() => a.shr(s),
                 _ => Nat::from_u64(0),
+            },
+            Op::Pow => match a.kernel_pow(&b) {
+                Some(value) => value,
+                None => return Ok(None),
             },
             Op::Succ | Op::Beq | Op::Ble | Op::BytesSize | Op::BytesGet => unreachable!(),
         };

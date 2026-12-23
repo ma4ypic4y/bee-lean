@@ -81,7 +81,12 @@ fn lost() -> &'static mut Lost {
 const LNB: u32 = bits(16, 3);
 const WB: u32 = bits(16, 2);
 const IMT: usize = AT + STACK_ALL + (1 << 14);
-const NCT: usize = IMT + (64 << LMB);
+// 32 bytes of variables, 8 bytes of metadata and a 4-byte result.
+// Slots only require u32 alignment. Use unaligned vector stores and
+// align the next table independently, including the single-slot build.
+const STRIDE: usize = 44;
+const NCT: usize = IMT + (((STRIDE << LMB) + 63) & !63usize);
+const _: () = assert!(STRIDE % 4 == 0 && NCT % 64 == 0 && WIDE % 32 == 0);
 /// Keys of more than eight variables: a ring of slots, 32 bytes of head and eight windows. The head holds a number that
 /// is never given twice; an entry of the memo, and a frame that will write one, name slot and number, so a slot used
 /// again answers nobody (rule 11). The slot being filled has number 0.
@@ -211,7 +216,7 @@ pub(crate) fn loop_begin() {
 /// The engine's nodes are gone. The numbers of the wide keys go on.
 pub(crate) fn loop_forget() {
     lost().clear();
-    clear(IMT, (64 << LMB) + (16 << LNB))
+    clear(IMT, NCT - IMT + (16 << LNB))
 }
 #[cfg(any(audit, shadow))]
 pub(crate) fn asked() -> u64 {
@@ -244,7 +249,7 @@ impl Kernel {
             return n;
         }
         if r.tag == BVAR {
-            if r.range == RANGE_MAX {
+            if r.a as usize >= crate::clo::DEPTH {
                 limit("too many open binders")
             }
             return if TH { self.e_slot(p, r.a) } else { unsafe { *p.sub(r.a as usize) } };
@@ -357,7 +362,7 @@ impl Kernel {
         }
         let (p0, v) = (self.en.ptop, m.trailing_zeros());
         self.e_deep();
-        for i in (0..r.range as u32).rev() {
+        for i in (0..r.extent()).rev() {
             let x = if i == v {
                 self.mk_sort(0)
             } else if r.mask >> i & 1 != 0 {
@@ -419,7 +424,7 @@ impl Kernel {
                     state = 1
                 }
                 C_LOST => {
-                    if let Some(&y) = lost().get(&self.l_key(n, d, p, ls)) {
+                    if let Some(y) = self.with_key(n, d, p, ls, |key| lost().get(key).copied()) {
                         t = t.sub(if K == 2 { 5 } else { 13 });
                         v = y
                     } else {
@@ -447,7 +452,7 @@ impl Kernel {
                         if lost().len() >= LOST_MAX {
                             limit("one check makes too many terms")
                         }
-                        lost().insert(self.l_key(m, d, p, ls), v);
+                        self.with_key(m, d, p, ls, |key| lost().insert(key.into(), v));
                         let e = t.sub(2).cast::<u64>().read_unaligned();
                         if K == 2 {
                             *(e as *mut [u32; 4]) = [*t.sub(4), *t.sub(3), d, v];
@@ -503,7 +508,7 @@ impl Kernel {
             }
             if next != 0 && state != 3 {
                 let r = nd(next);
-                if r.range as u32 <= d && (ls == 0 || r.flags & F_LP == 0) {
+                if r.bound_by(d) && (ls == 0 || r.flags & F_LP == 0) {
                     v = next
                 } else if r.tag == BVAR {
                     v = *p.sub((r.a - d) as usize)
@@ -533,17 +538,23 @@ impl Kernel {
             }
         }
     }
-    /// The whole question, for the table that grows.
+    /// The complete key fits on the stack. Its header is followed by at most
+    /// one word per set bit of the 64-bit mask. Only an insertion needs ownership.
     #[inline(never)]
-    unsafe fn l_key(&self, n: u32, d: u32, p: *const u32, ls: u32) -> Box<[u32]> {
+    unsafe fn with_key<T>(&self, n: u32, d: u32, p: *const u32, ls: u32, use_key: impl FnOnce(&[u32]) -> T) -> T {
         let r = nd(n);
-        let mut k = vec![n, d, if r.flags & F_LP != 0 { ls } else { 0 }];
+        let mut key = [0u32; 3 + u64::BITS as usize];
+        key[0] = n;
+        key[1] = d;
+        key[2] = if r.flags & F_LP != 0 { ls } else { 0 };
+        let mut len = 3;
         let mut m = r.mask >> d;
         while m != 0 {
-            k.push(*p.sub(m.trailing_zeros() as usize));
-            m &= m - 1
+            key[len] = *p.sub(m.trailing_zeros() as usize);
+            len += 1;
+            m &= m - 1;
         }
-        k.into_boxed_slice()
+        use_key(&key[..len])
     }
     /// A constant or sort with its levels put in; the small memo keeps it.
     #[inline(never)]
@@ -600,7 +611,7 @@ impl Kernel {
     unsafe fn l_redex<const K: u8>(&mut self, n: u32, t: *mut u32, p: *const u32, ls: u32) -> (u32, *mut u32) {
         self.e_deep();
         let p0 = self.en.ptop;
-        let have = nd(n).range as u32;
+        let have = nd(n).extent();
         for i in (0..have).rev() {
             self.e_push_pool(*p.sub(i as usize))
         }
@@ -654,15 +665,20 @@ std::arch::global_asm!(r"
     movabs rax, \code << 32
     LKE_IDONE
 .endm
-# jumps when the node with word ecx (range, tag, flags) stays as it is
-.macro LKE_ISTAYS ls to
+# Depth never exceeds DMAX + 1. In the levels loop F_LP
+# therefore sorts above every depth. BVAR never carries F_LP,
+# so ecx also holds its exact range after a failed comparison.
+.macro LKE_RANGE node ls
 .if \ls
-    test ecx, {f_lp} << 24
-    jnz 9f
+    mov ecx, [r8 + \node*8 + {o_range}]
+    and ecx, 65535 | ({f_lp} << 24)
+.else
+    movzx ecx, word ptr [r8 + \node*8 + {o_range}]
 .endif
-    cmp cx, r13w
+.endm
+.macro LKE_ISTAYS ls to
+    cmp ecx, r13d
     jbe \to
-9:
 .endm
 # the value of the constant or sort rbx under the level substitution into eax, or to the label
 .macro LKE_ILEAF miss
@@ -766,8 +782,12 @@ std::arch::global_asm!(r"
 .endif
     xor rax, rbp
     imul rax, [r14 + {s_hash}]
+    .if {imshift} == 64
+    xor eax, eax
+    .else
     shr rax, {imshift}
-    and eax, -64
+    imul eax, eax, {stride}
+    .endif
     add rax, r14
     cmp [rax + 32], rbp
     jne .Lmiss\@
@@ -797,14 +817,10 @@ std::arch::global_asm!(r"
     add r10, 4
     mov [r10], eax
     mov ebx, [r8 + rbx*8 + 8]
-    mov ecx, [r8 + rbx*8 + {o_range}]
+    LKE_RANGE rbx, \ls
     cmp byte ptr [r8 + rbx*8 + {o_tag}], {app}
     jne .Lhead\@
-.if \ls
-    test ecx, {f_lp} << 24
-    jnz .Ldown\@
-.endif
-    cmp cx, r13w
+    cmp ecx, r13d
     ja .Ldown\@
     # a prefix that stays; at depth 0 with a lambda at its head: down to the lambda
     add r10, 4
@@ -828,7 +844,6 @@ std::arch::global_asm!(r"
     LKE_ISTAYS \ls .Lheadstays\@
     cmp byte ptr [r8 + rbx*8 + {o_tag}], {bvar}
     jne .Lheadopen\@
-    movzx ecx, cx
     sub ecx, r13d
     neg rcx
     mov ebp, [r9 + rcx * 4 + 4]
@@ -864,14 +879,13 @@ std::arch::global_asm!(r"
     # ---- the arguments, last pushed first: rbp applied to them
     .p2align 4
 .Largs\@:
-    mov ebx, [r10 - 4]
+    # Read directly into the join register. Only the recursive path needs rbx.
+    mov eax, [r10 - 4]
     sub r10, 4
-    mov ecx, [r8 + rbx*8 + {o_range}]
-    mov eax, ebx
+    LKE_RANGE rax, \ls
     LKE_ISTAYS \ls .Ljoin\@
-    cmp byte ptr [r8 + rbx*8 + {o_tag}], {bvar}
+    cmp byte ptr [r8 + rax*8 + {o_tag}], {bvar}
     jne .Lnotvar\@
-    movzx ecx, cx
     sub ecx, r13d
     neg rcx
     mov eax, [r9 + rcx * 4 + 4]
@@ -896,23 +910,23 @@ std::arch::global_asm!(r"
     jmp .Lengine\@
     # both parts are nodes of the file: so may be the whole
 .Lfile\@:
-    and ecx, [r14 + {s_fmask}]
-4:  mov ebp, [r12 + rcx * 4]
+    # Keep the original hash in ecx for an engine lookup after a file miss.
+    # Advance the file probe only after a collision.
+    mov esi, ecx
+4:  and esi, [r14 + {s_fmask}]
+    mov ebp, [r12 + rsi * 4]
     test ebp, ebp
-    je 5f
-    inc ecx
-    and ecx, [r14 + {s_fmask}]
+    je .Lengine\@
     cmp [r8 + rbp*8 + 8], rax
-    jne 4b
+    jne 5f
     cmp byte ptr [r8 + rbp*8 + {o_tag}], {app}
-    jne 4b
-    jmp .Largs\@
-5:  mov ecx, {app}
-    crc32 rcx, rax
-    jmp .Lengine\@
+    je .Largs\@
+5:  inc esi
+    jmp 4b
 .Lnotvar\@:
-    cmp ebx, {sent}
+    cmp eax, {sent}
     je .Lret\@
+    mov ebx, eax
 .if \ls
     cmp byte ptr [r8 + rbx*8 + {o_tag}], {const_}
     ja 6f
@@ -983,7 +997,7 @@ std::arch::global_asm!(r"
     vmovdqu ymm0, [r10 - 48]
     mov rax, [r10 - 8]
     mov rcx, [r10 - 16]
-    vmovdqa [rax], ymm0
+    vmovdqu [rax], ymm0
     mov [rax + 32], rcx
     mov [rax + 40], ebp
     sub r10, 48
@@ -1067,12 +1081,11 @@ std::arch::global_asm!(r"
     mov ebx, [r8 + rbx*8 + 8]
     # the value of rbx, whatever it is, as an answer
 .Lsub\@:
-    mov ecx, [r8 + rbx*8 + {o_range}]
+    LKE_RANGE rbx, \ls
     mov ebp, ebx
     LKE_ISTAYS \ls .Lret\@
     cmp byte ptr [r8 + rbx*8 + {o_tag}], {bvar}
     jne .Le1\@
-    movzx ecx, cx
     sub ecx, r13d
     neg rcx
     mov ebp, [r9 + rcx * 4 + 4]
@@ -1131,8 +1144,12 @@ std::arch::global_asm!(r"
 .endif
     xor rax, rbp
     imul rax, [r14 + {s_hash}]
+    .if {imshift} == 64
+    xor eax, eax
+    .else
     shr rax, {imshift}
-    and eax, -64
+    imul eax, eax, {stride}
+    .endif
     add rax, r14
     cmp [rax + 32], rbp
     jne 6f
@@ -1201,7 +1218,7 @@ LKE_IGO lke_go_levels lke_more_levels 1 0
 LKE_IGO lke_go_context lke_more_context 0 1
 ",
     nodes = const BASE, imt = const IMT, etab_at = const ETAB_AT, engine_bits = const (E0 as u64 | (E0 as u64) << 32), ftab_at = const FTAB_AT, nu = const NU, masks = const MASKS, nct = const (NCT - IMT),
-    wide = const (WIDE - IMT), wend = const (WIDE_END - IMT), wslot = const WSLOT, imshift = const (64 - 6 - LMB as i32), lnmask = const (1u32 << LNB) - 1, cmask = const (1u32 << CMB) - 1,
+    wide = const (WIDE - IMT), wend = const (WIDE_END - IMT), wslot = const WSLOT, stride = const STRIDE, imshift = const (64 - LMB as i32), lnmask = const (1u32 << LNB) - 1, cmask = const (1u32 << CMB) - 1,
     etab = const offset_of!(Kernel, ex.etab), neng = const offset_of!(Kernel, ex.neng), efull = const offset_of!(Kernel, ex.efull), makes = const !cfg!(narrow) as u32,
     o_range = const offset_of!(Rec, range), o_tag = const offset_of!(Rec, tag), o_flags = const offset_of!(Rec, flags), o_work = const offset_of!(Rec, work), o_head = const offset_of!(Rec, head),
     s_mult = const so(offset_of!(Side, mult)), s_hash = const so(offset_of!(Side, hash)), s_left = const so(offset_of!(Side, left)), s_keep = const so(offset_of!(Side, keep)), s_work = const so(offset_of!(Side, work)), s_one = const so(offset_of!(Side, one)), s_top = const so(offset_of!(Side, top)),

@@ -46,14 +46,8 @@ pub const F_TD: u8 = 64;
 pub const F_OK: u8 = 128;
 /// The flags a node gets from its children. The others belong to one node.
 const F_JOIN: u8 = F_LP | F_WIDE | F_CELL;
-/// This range or a higher one: a variable of this number - 1 or more is loose here. No binder is ever made over such a
-/// body, the run ends there (`facts`, `read_fast::wide`): 16 bits cannot say what is left of it. So `range` is exact in
-/// every closed term, and a full one belongs to an open term, which `root` refuses. The engine closes its terms with
-/// binders, too; where it lowers a range without one (an instantiation), it does so in the body of a lambda or `let`
-/// that was made, and that body was not full. (It once stayed full under every binder: closed terms came to the walk as
-/// open ones, and a version of it that read the stamp's key on trust took them for walked. A test builds such terms:
-/// 65,535 binders and more over one node.) The tiny build ends at 2100: the judge of `pair` makes variables up to 2000,
-/// and two of the small files go down to 1999.
+/// Saturation marker. Never subtract from it directly. The full index
+/// lives in the BVAR payload, so a walk can recover the exact span.
 pub const RANGE_MAX: u16 = if cfg!(tiny) { 2100 } else { u16::MAX };
 // Fields that run full and have an exact way out. `--cfg narrow` makes them full almost at once: every answer must stay
 // as it is (rule 14). That build reads with the plain reader alone, whose templates write these fields themselves.
@@ -315,6 +309,16 @@ pub fn hash(tag: u8, a: u32, b: u32, c: u32) -> usize {
     }
 }
 
+// Keep the digest beside the immutable literal so table growth never rereads its limbs.
+// Equal hashes still require equality of the complete natural number.
+#[derive(PartialEq, Eq)]
+struct Literal(u64, Rc<Nat>);
+impl std::hash::Hash for Literal {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.0);
+    }
+}
+
 pub struct Exprs {
     /// ids of the file in use, 0 included: the next file node gets this id
     pub nfile: u32,
@@ -339,10 +343,7 @@ pub struct Exprs {
     /// a constant with the name of a native operation is not Lean's (prelude.rs, enable): it is unfolded, however long
     /// the numbers are
     pub foreign: bool,
-    /// a native operation was left as it is because of a limit of ours (`native::Long::Over`): from now on a "no" may
-    /// be wrong, and the file is declined where it would be rejected. Never cleared: memos outlive a declaration.
-    pub unknown: bool,
-    lit_big: crate::name::TextMap<Rc<Nat>, u32>,
+    lit_big: crate::name::TextMap<Literal, u32>,
     pub strs: Vec<Box<str>>,
     lit_str: crate::name::TextMap<Box<str>, u32>,
     pub bytes: Vec<Box<[u8]>>,
@@ -372,7 +373,13 @@ pub const NONE: ExprId = u32::MAX;
 #[inline(always)]
 fn facts(tag: u8, a: u32, b: u32, c: u32, id: u32, lp: bool) -> Rec {
     let mut r = Rec { mask: 0, a, b, c, head: id, cell: 0, range: 0, tag, flags: 0, nargs: 0, work: 0 };
-    let up = |n: u16| if n >= RANGE_MAX { limit("too many open binders") } else { n.saturating_sub(1) };
+    let up = |x: &Rec| {
+        if x.range < RANGE_MAX {
+            x.range.saturating_sub(1)
+        } else {
+            (x.extent() - 1).min(RANGE_MAX as u32) as u16
+        }
+    };
     let under = |x: &Rec| x.mask >> 1 | if x.range as u32 > MASK_BITS { 1 << (MASK_BITS - 1) } else { 0 };
     match tag {
         APP => {
@@ -389,7 +396,7 @@ fn facts(tag: u8, a: u32, b: u32, c: u32, id: u32, lp: bool) -> Rec {
             let (f, x) = (nd(a), nd(b));
             r.mask = f.mask | under(x);
             r.cell = f.cell.max(x.cell);
-            r.range = f.range.max(up(x.range));
+            r.range = f.range.max(up(x));
             r.flags = f.flags | x.flags;
             r.work = f.work.saturating_add(x.work);
         }
@@ -397,7 +404,7 @@ fn facts(tag: u8, a: u32, b: u32, c: u32, id: u32, lp: bool) -> Rec {
             let (f, v, x) = (nd(a), nd(b), nd(c));
             r.mask = f.mask | v.mask | under(x);
             r.cell = f.cell.max(x.cell).max(v.cell);
-            r.range = f.range.max(v.range).max(up(x.range));
+            r.range = f.range.max(v.range).max(up(x));
             r.flags = f.flags | x.flags | v.flags;
             r.work = f.work.saturating_add(x.work).saturating_add(v.work);
         }
@@ -444,8 +451,8 @@ impl Exprs {
     /// `bytes`: size of the export, for the size of the file's table.
     pub fn new(bytes: usize) -> Exprs {
         map_fixed(BASE, HEAP_END - BASE);
-        // a line of an export has 40 bytes or more; at most 2/3 of the slots are used, else the table grows
-        let slots = (bytes / 40).next_power_of_two().clamp(1 << 16, 1 << 30);
+        // Reserve twice the estimated node count for shorter linear probes. Keep the 2/3 growth rule.
+        let slots = (bytes / 20).next_power_of_two().clamp(1 << 16, 1 << 30);
         Exprs {
             nfile: id_of(1),
             neng: E0,
@@ -459,7 +466,6 @@ impl Exprs {
             bigs: vec![],
             long: 0,
             foreign: false,
-            unknown: false,
             lit_big: Default::default(),
             strs: vec![],
             lit_str: Default::default(),
@@ -509,7 +515,7 @@ impl Exprs {
     pub fn loose(&self, e: ExprId) -> u32 {
         let r = nd(e).range;
         if r == RANGE_MAX {
-            loose_slow(e)
+            exact_extent(nd(e))
         } else {
             r as u32
         }
@@ -894,28 +900,66 @@ unsafe fn app_facts(to: *mut Rec, a: u32, b: u32) {
     *(&mut (*to).a as *mut u32 as *mut u64) = a as u64 | (b as u64) << 32;
     _mm_store_si128((to as *mut __m128i).add(1), r);
 }
-/// `range` overflowed somewhere below: the exact answer by a walk.
+impl Rec {
+    #[inline(always)]
+    pub(crate) fn extent(&self) -> u32 {
+        if self.range < RANGE_MAX {
+            self.range as u32
+        } else {
+            exact_extent(self)
+        }
+    }
+
+    // A compact span larger than the depth already proves an open term.
+    #[inline(always)]
+    pub(crate) fn bound_by(&self, depth: u32) -> bool {
+        self.range as u32 <= depth && (self.range != RANGE_MAX || exact_extent(self) <= depth)
+    }
+}
+
 #[cold]
 #[inline(never)]
-fn loose_slow(e: ExprId) -> u32 {
-    let mut seen: std::collections::HashSet<(u32, u32)> = Default::default();
-    let mut stack = vec![(e, 0u32)];
+fn exact_extent(root: &Rec) -> u32 {
+    // Only traverse saturated children. An unsaturated child is exact,
+    // including the effect of every binder below it.
+    // Bound cumulative work when many consecutive binders saturate.
+    // The checker processes one export per process on a single thread.
+    thread_local! {
+        static LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(1 << 24) };
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = Vec::new();
     let mut top = 0u32;
-    while let Some((x, d)) = stack.pop() {
-        let r = nd(x);
-        if r.range != RANGE_MAX && (r.range as u32) <= d || !seen.insert((x, d)) {
-            continue;
-        }
+    let (mut r, mut d) = (root, 0u32);
+    loop {
         match r.tag {
             BVAR => top = top.max(r.a.saturating_add(1).saturating_sub(d)),
             APP => stack.extend([(r.a, d), (r.b, d)]),
             LAM | PI => stack.extend([(r.a, d), (r.b, d + 1)]),
             LET => stack.extend([(r.a, d), (r.b, d), (r.c, d + 1)]),
             PROJ => stack.push((r.c, d)),
-            _ => {}
+            _ => limit("unexpected saturated expression"),
+        }
+        loop {
+            let Some((x, depth)) = stack.pop() else {
+                LEFT.with(|left| {
+                    let Some(rest) = left.get().checked_sub(seen.len() + 1) else {
+                        limit("deep expression traversal budget exhausted")
+                    };
+                    left.set(rest);
+                });
+                return top;
+            };
+            r = nd(x);
+            d = depth;
+            if r.range < RANGE_MAX {
+                top = top.max((r.range as u32).saturating_sub(d));
+            } else if seen.insert((x, d)) {
+                if seen.len() > 1 << 20 { limit("too many deep expression paths"); }
+                break;
+            }
         }
     }
-    top
 }
 
 impl Kernel {
@@ -1000,16 +1044,18 @@ impl Kernel {
             return self.mk_nat64(v);
         }
         let ex = &mut self.ex;
-        let i = match ex.lit_big.get(&n) {
-            Some(&i) => i,
-            None => {
+        use std::collections::hash_map::Entry;
+        let i = match ex.lit_big.entry(Literal(n.literal_digest(), n)) {
+            Entry::Occupied(e) => *e.get(),
+            Entry::Vacant(e) => {
+                let n = &e.key().1;
                 let i = ex.bigs.len() as u32;
                 ex.long += n.bits() / 8;
                 if ex.long > LONG && ex.foreign {
                     limit("long numbers under an operation that is not Lean's")
                 }
                 ex.bigs.push(n.clone());
-                ex.lit_big.insert(n, i);
+                e.insert(i);
                 i
             }
         };
@@ -1098,3 +1144,15 @@ macro_rules! asks {
     }};
 }
 pub(crate) use asks;
+
+#[test]
+fn literal_table_resolves_digest_collisions() {
+    let a = Rc::new(Nat::from_u64(1).shl(100));
+    let b = Rc::new(Nat::from_u64(3).shl(100));
+    let mut table = crate::name::TextMap::default();
+    table.insert(Literal(17, a.clone()), 1u32);
+    table.insert(Literal(17, b.clone()), 2);
+    table.reserve(4096);
+    assert_eq!(table.get(&Literal(17, Rc::new((*a).clone()))), Some(&1));
+    assert_eq!(table.get(&Literal(17, b)), Some(&2));
+}

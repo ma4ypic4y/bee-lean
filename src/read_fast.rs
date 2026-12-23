@@ -7,7 +7,7 @@
 //! collected differences are looked at when the run of such lines ends, before anybody uses a node. If there is one,
 //! all lines of the run are taken back and read again with the cursor (`read_line`) and the plain reader, which alone
 //! refuses. Until then a handler may compute nonsense, but it cannot leave the tables: a child's id has at most 32
-//! bits, and NODES, LPSETS and PIB can be read for all of them; what is written goes to the run's own nodes.
+//! bits, and NODES and LPSETS can be read for all of them; what is written goes to the run's own nodes.
 //!
 //! A child must be an earlier line: a record that is not there yet is zero and lacks F_OK, which is collected as well.
 use crate::facts::*;
@@ -246,7 +246,7 @@ impl Run {
             inout("eax") why, out("ecx") a, out("edx") b,
             inout("rdi") self.q, inout("rsi") self.j,
             in("r8") self.nodes, in("r9") self.lps, in("r10") self.li,
-            in("r11") NODES, in("r12") LPSETS, in("r13") PIB, in("r14") CLASS, in("r15") (*self.sets).unions.as_ptr(),
+            in("r11") NODES, in("r12") LPSETS, in("r14") CLASS, in("r15") (*self.sets).unions.as_ptr(),
             in("ymm8") self.other, in("ymm9") self.first, in("ymm10") self.up,
             inout("ymm11") self.ok, inout("ymm12") self.most, inout("ymm13") self.bad_text, inout("ymm14") self.bad, inout("ymm15") self.text,
             out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _, out("ymm4") _, out("ymm5") _, out("ymm6") _,
@@ -417,7 +417,7 @@ impl Run {
         let p = self.node();
         if *pa.add(29) & F_WIDE != 0 {
             wide(&mut *(p as *mut Rec), &*(pf as *const Rec), &*(pa as *const Rec), TAG);
-            // the cursor meets it again and ends the run, if the line is what it looks like
+            // a saturated body needs the exact binder calculation in the ordinary reader
             if (*(pa as *const Rec)).range >= RANGE_MAX {
                 self.bad = _mm256_set1_epi8(-1)
             }
@@ -441,9 +441,6 @@ impl Run {
         }
         (p.add(8) as *mut u64).write_unaligned(_mm_cvtsi128_si64(n) as u64);
         *(p.add(20) as *mut u32) = own;
-        if TAG == PI {
-            *pib(own) = body
-        }
         self.set_union(f, a);
         (*self.ex).enter(own);
         self.q = b.add(e + 3);
@@ -697,7 +694,7 @@ extern "C" {
 // One handler for each pair of digit counts, 41 instructions each with the jump to the next (counted here, not by the
 // machine). The compiler made 80 of the same steps: it moves what 81 branches have in common to one place, and pays
 // with registers.
-//   rdi q   rsi j   r8 nodes   r9 lps   r10 li   r11 NODES   r12 LPSETS   r13 PIB   r14 CLASS   r15 unions
+//   rdi q   rsi j   r8 nodes   r9 lps   r10 li   r11 NODES   r12 LPSETS   r14 CLASS   r15 unions
 //   ymm8 other   ymm9 first   ymm10 up   ymm11 ok   ymm13 bad_text   ymm14 bad   ymm15 text
 std::arch::global_asm!(
     ".macro LKE_NEXT table",
@@ -709,8 +706,7 @@ std::arch::global_asm!(
     // the sets of parameters of the children stand at rcx and rdx; the end of a line
     ".macro LKE_SETS a, b, state",
     "  mov eax, [r12 + \\a]",
-    "  mov ecx, [r12 + \\b]",
-    "  cmp eax, ecx",
+    "  cmp eax, [r12 + \\b]",
     "  jne .Llke_sets_\\state",
     "  LKE_DONE eax, \\state",
     ".endm",
@@ -733,6 +729,14 @@ std::arch::global_asm!(
     ".pushsection .text.lke_read_lines_far,\"ax\",@progbits",
     "4:",
     "  call .Llke_taken",
+    // The pair is still in xmm2. Binders use body first, applications use function first.
+    ".if \\tag == {APP}",
+    "  vmovd eax, xmm2",
+    "  vpextrd ecx, xmm2, 1",
+    ".else",
+    "  vmovd ecx, xmm2",
+    "  vpextrd eax, xmm2, 1",
+    ".endif",
     "  jmp 3b",
     ".popsection",
     ".endm",
@@ -743,6 +747,7 @@ std::arch::global_asm!(
     ".endm",
     ".macro LKE_UNION state",
     ".Llke_sets_\\state:", // two different sets
+    "  mov ecx, [r12 + rcx]", // both LKE_SETS sites pass rcx as the second id
     "  test eax, eax",
     "  jz 7f",
     "  test ecx, ecx",
@@ -872,9 +877,6 @@ std::arch::global_asm!(
     "  vpaddusb ymm5, ymm5, [{K} + \\tag\\()_record]",
     "  vpblendd ymm5, ymm5, ymm2, 0x0C",
     "  vmovdqa [r8 + rsi*8], ymm5",
-    ".ifc \\tag, pi",
-    "  vpextrd dword ptr [r13 + rbx], xmm2, 1",
-    ".endif",
     "  mov [r8 + rsi*8 + 20], ebx",
     "  test dword ptr [r8 + rsi*8 + 26], 0x100FFFF", // closed, and no parameter of a level: no work
     "  jnz 2f",
@@ -926,8 +928,14 @@ std::arch::global_asm!(
     "  vpblendd ymm5, ymm5, ymm2, 0x0C", // fn and arg
     "  vmovdqa [r8 + rsi*8], ymm5",
     "  mov edx, [r11 + rax*8 + 16]", // td
-    "  mov edx, [r13 + rdx]",
+    // joined() leaves c zero. Only a Pi contributes a body. The speculative
+    // index can be any u32, just like the child loads above. Invalid children
+    // and functions without F_TD still go through children() or rollback.
+    "  cmp byte ptr [r11 + rdx*8 + 28], {PI}",
+    "  jne 6f",
+    "  mov edx, [r11 + rdx*8 + 12]",
     "  mov [r8 + rsi*8 + 16], edx",
+    "6:",
     "  LKE_ENTER {APP}",
     "  LKE_SETS rax, rcx, chain",
     ".endm",
@@ -962,19 +970,19 @@ std::arch::global_asm!(
     // the slot rdx has a node already: the next free one, unless one on the way says the same as this node. Then the
     // file repeats itself; the run counts as wrong, and the cursor finds the same (`Exprs::enter`)
     ".Llke_taken:",
-    "  push rax",
-    "  push rcx",
     "  mov rax, [r8 + rsi*8 + 8]",
+    "  mov ecx, [rbp + rdx*4]", // caller established this slot is occupied
     "2:",
-    "  mov ecx, [rbp + rdx*4]",
-    "  test ecx, ecx",
-    "  jz 4f",
     "  cmp rax, [r11 + rcx*8 + 8]",
     "  je 5f",
     "3:",
     "  inc edx",
     "  and edx, dword ptr [{MASK}]",
-    "  jmp 2b",
+    "  mov ecx, [rbp + rdx*4]",
+    "  test ecx, ecx",
+    "  jnz 2b",
+    "  mov [rbp + rdx*4], ebx",
+    "  ret",
     "5:",
     "  movzx ecx, byte ptr [r11 + rcx*8 + 28]",
     "  cmp cl, [r8 + rsi*8 + 28]",
@@ -982,12 +990,7 @@ std::arch::global_asm!(
     ".if {TWINS} == 0",
     "  vpcmpeqd ymm14, ymm14, ymm14",
     ".endif",
-    "  jmp 6f",
-    "4:",
-    "  mov [rbp + rdx*4], ebx",
-    "6:",
-    "  pop rcx",
-    "  pop rax",
+
     "  ret",
     ".Llke_other_chain:",
     "  add eax, 256",
@@ -1601,7 +1604,6 @@ impl Kernel {
         unsafe {
             clear(rec(first) as usize, n * 32);
             clear(lps(first) as usize, n * 4);
-            clear(pib(first) as usize, n * 4);
         }
         self.ex.nfile = first;
         if self.facts.unknown >= first {
