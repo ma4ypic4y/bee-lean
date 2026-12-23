@@ -13,6 +13,40 @@ const DEC_CHUNK: usize = 19;
 // mulx/adcx/adox rows and add/sub with carry: 4.5 instructions per limb product, 3 per limb of add/sub.
 use std::arch::global_asm;
 
+// x86-64-v3 without ADX. The product, existing limb and carry sum to
+// at most (2^64-1)^2 + 2*(2^64-1) = 2^128-1.
+// Inputs are disjoint from out. The first row initializes the output.
+#[cfg(no_adx)]
+unsafe fn nat_mul_u64(out: *mut u64, a: *const u64, n: usize, b: u64) {
+    let mut carry = 0u128;
+    for i in 0..n {
+        let v = (*a.add(i) as u128) * b as u128 + carry;
+        out.add(i).write(v as u64);
+        carry = v >> 64;
+    }
+    out.add(n).write(carry as u64);
+}
+
+#[cfg(no_adx)]
+unsafe fn nat_addmul_1(out: *mut u64, a: *const u64, n: usize, b: u64) {
+    let mut carry = 0u128;
+    for i in 0..n {
+        let v = (*a.add(i) as u128) * b as u128 + carry + *out.add(i) as u128;
+        out.add(i).write(v as u64);
+        carry = v >> 64;
+    }
+    out.add(n).write(carry as u64);
+}
+
+#[cfg(no_adx)]
+unsafe fn nat_mul_school(out: *mut u64, a: *const u64, na: usize, b: *const u64, nb: usize) {
+    nat_mul_u64(out, b, nb, *a);
+    for i in 1..na {
+        nat_addmul_1(out.add(i), b, nb, *a.add(i));
+    }
+}
+
+#[cfg(not(no_adx))]
 global_asm!(
     r#"
 // nat_mul_school(out: *mut u64, a: *const u64, na: usize, b: *const u64, nb: usize)
@@ -266,6 +300,12 @@ nat_addmul_1:
     ret
 .size nat_addmul_1, .-nat_addmul_1
 
+"#,
+    options(att_syntax)
+);
+
+global_asm!(
+    r#"
 // nat_add_min(out: *mut u64, a: *const u64, b: *const u64, n: usize) -> carry
 .globl nat_add_min
 .type nat_add_min, @function
@@ -358,8 +398,11 @@ nat_sub_min:
 );
 
 extern "C" {
+    #[cfg(not(no_adx))]
     fn nat_mul_school(out: *mut u64, a: *const u64, na: usize, b: *const u64, nb: usize);
+    #[cfg(not(no_adx))]
     fn nat_mul_u64(out: *mut u64, a: *const u64, na: usize, b: u64);
+    #[cfg(not(no_adx))]
     fn nat_addmul_1(out: *mut u64, a: *const u64, n: usize, b: u64);
     fn nat_add_min(out: *mut u64, a: *const u64, b: *const u64, n: usize) -> u64;
     fn nat_sub_min(out: *mut u64, a: *const u64, b: *const u64, n: usize) -> u64;

@@ -17,6 +17,11 @@ Linux, on one thread, written to use few instructions on large libraries such as
 tests/run.sh            # the small test files, some seconds
 ```
 
+On x86-64-v3 systems without ADX, use `BEE_NO_ADX=1 ./build.sh`. This replaces the three ADX multiplication
+routines with Rust using 128-bit intermediates. It also disables compiler-generated BMI2 operations for
+compatibility with x86 translation. BMI2 is still required for the engine’s handwritten `shrx` instructions.
+The default build uses ADX.
+
 | Exit code | Meaning |
 | ---: | --- |
 | 0 | accepted: every declaration was checked, and the whole file was read |

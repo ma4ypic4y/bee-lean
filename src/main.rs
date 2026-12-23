@@ -78,7 +78,7 @@ fn check(path: &str) -> i32 {
     code
 }
 
-/// What `-C target-cpu=x86-64-v3` lets the compiler use, and ADX (`nat.rs`). Asked of the machine itself:
+/// What `-C target-cpu=x86-64-v3` lets the compiler use, and optionally ADX (`nat.rs`). Asked of the machine itself:
 /// `is_x86_feature_detected!` answers "yes" without looking for whatever the build is allowed to use, so it tests
 /// nothing here.
 #[inline(never)]
@@ -97,13 +97,15 @@ fn machine_has_all() -> bool {
     let kept: u32;
     unsafe { std::arch::asm!("xgetbv", in("ecx") 0, out("eax") kept, out("edx") _, options(nomem, nostack)) }
     // BMI1, AVX2, BMI2, ADX; LZCNT
-    kept & 6 == 6 && all(__cpuid_count(7, 0).ebx, &[3, 5, 8, 19]) && all(__cpuid(0x8000_0001).ecx, &[5])
+    let ext = __cpuid_count(7, 0).ebx;
+    kept & 6 == 6 && all(ext, &[3, 5, 8]) && (cfg!(no_adx) || all(ext, &[19])) && all(__cpuid(0x8000_0001).ecx, &[5])
 }
 
 fn main() {
     // the build uses these instructions everywhere: a machine without them gets "decline", not a crash
     if !machine_has_all() {
-        eprintln!("decline: this machine lacks AVX2, BMI2, ADX or another instruction this program is built with");
+        let adx = if cfg!(no_adx) { "" } else { ", ADX" };
+        eprintln!("decline: this machine lacks AVX2, BMI2{adx} or another instruction this program is built with");
         std::process::exit(2);
     }
     let Some(path) = std::env::args().nth(1) else {

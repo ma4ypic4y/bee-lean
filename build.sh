@@ -8,6 +8,10 @@ cd "$(dirname "$0")"; here=$PWD
 command -v rustc > /dev/null || { echo "build.sh: rustc is not in PATH" >&2; exit 1; }
 mkdir -p target; log=target/build.log
 flags=(--edition 2021 -C opt-level=3 -C debuginfo=1 -C codegen-units=1 -C target-cpu=x86-64-v3 -C relocation-model=static -C llvm-args=-inline-threshold=2000)
+if [ "${BEE_NO_ADX:-0}" = 1 ]; then
+  # Avoid compiler-generated BMI2 operations under translation. The engine still uses SHRX.
+  flags+=(--cfg no_adx -C target-feature=-bmi2)
+fi
 # A profile finds a function by its name, and rustc puts a number made from its own version into every name. This variable, which rustc has for its own tests, gives the version
 # that goes into the names: the one the profile was made with. Without it another rustc finds no function in the profile. It changes nothing else.
 export RUSTC_FORCE_RUSTC_VERSION="1.100.0 (0ef1bc386 2026-11-09)"
