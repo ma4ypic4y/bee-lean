@@ -708,6 +708,95 @@ impl Kernel {
                     if sp + k > this.en.stk.len() {
                         limit("too many arguments")
                     }
+                    // A saturated projection function only reads one argument.
+                    // Keep the remaining outer spine in place and enter the
+                    // ordinary projection reducer with that argument directly.
+                    let head = nd(r.head);
+                    let project = if head.tag == CONST {
+                        let i = inf(head.a);
+                        if i.kind == K_DEF && i.op == 0 && i.seen & S_PROJFN != 0
+                            && k == i.nlam as usize && !(mode == M_CORE && i.height <= floor)
+                        {
+                            Some(i)
+                        } else { None }
+                    } else { None };
+                    if let Some(i) = project {
+                        mode &= 1;
+                        // Head unfolding, beta chain and projection.
+                        if this.e_tick() || this.e_tick() || this.e_tick() {
+                            return n0;
+                        }
+                        #[cfg(audit)]
+                        {
+                            judge_open(i.value, i.body, k);
+                            this.e_const_sub(r.head, i, ls);
+                        }
+                        let b = nd(i.body);
+                        let mut app = h;
+                        // Argument 0 in the body is the last one applied.
+                        for _ in 0..nd(b.c).a {
+                            app = nd(app).a;
+                        }
+                        let arg = nd(app).b;
+                        // A saturated constructor keeps its head and arity through
+                        // substitution. Project before forcing the other fields.
+                        if sp == s0 && !WISH && mode == M_CORE {
+                            if let Some(field) = e_field(arg, b.a, b.b) {
+                                let node = this.e_inst(field, off, len, ls, 0);
+                                return this.e_core(node);
+                            }
+                        }
+                        let s = this.e_inst(arg, off, len, ls, 0);
+                        ls = 0;
+                        (b, s)
+                    } else {
+                    // A fixed head cannot consume any arguments. Instantiate the
+                    // entire spine once, reusing the normal substitution memo.
+                    // In particular do not unpack and rebuild a closed spine.
+                    if sp == s0 {
+                        let head = nd(r.head);
+                        if head.tag == CONST {
+                            let info = inf(head.a);
+                            match info.kind {
+                                K_DEF if mode == M_CORE && info.op == 0 && info.height <= floor => {
+                                    return this.e_inst(h, off, len, ls, 0);
+                                }
+                                K_CTOR if mode == M_FULL && head.a == this.en.k.succ_name && k == 1 => {}
+                                K_CTOR if want < info.nf as u32 && k == info.np as usize + info.nf as usize => {
+                                    // The rightmost field is the outermost argument.
+                                    // Mirror the normal APP arm's closure representation:
+                                    // a bare variable can hold a delayed argument.
+                                    let mut app = h;
+                                    for _ in 0..(info.nf as u32 - 1 - want) {
+                                        app = nd(app).a;
+                                    }
+                                    let arg = nd(app).b;
+                                    let v = nd(arg);
+                                    let c = if v.tag == BVAR {
+                                        built(this.en.pool[(off + len - 1 - v.a) as usize])
+                                    } else if v.range == 0 && (ls == 0 || v.flags & F_LP == 0) {
+                                        built(arg)
+                                    } else {
+                                        Clo { n: arg, off, len, ls }
+                                    };
+                                    if wclo {
+                                        this.en.fclo = c;
+                                        this.en.got = true;
+                                        return n0;
+                                    }
+                                    let answer = this.e_fc(c);
+                                    this.en.got = true;
+                                    return answer;
+                                }
+                                K_CTOR | K_INERT | K_QMK | K_IND => {
+                                    let answer = this.e_inst(h, off, len, ls, 0);
+                                    this.en.got = false;
+                                    return answer;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     let st = this.en.stk.as_mut_ptr();
                     let mut t = st.add(sp) as *mut __m128i;
                     let pool = this.en.pool.as_ptr();
@@ -851,6 +940,7 @@ impl Kernel {
                         continue;
                     }
                     const_arm!(hr)
+                    }
                 },
                 LAM => {
                     if this.en.sp == s0 {
@@ -972,7 +1062,12 @@ impl Kernel {
             let mut w = me(s).whnf;
             if w == 0 {
                 w = s;
-                if e_field(s, r.a, r.b).is_none() {
+                let direct = e_field(s, r.a, r.b);
+                if let Some(field) = direct {
+                    if this.en.sp == s0 && mode == M_CORE {
+                        return this.e_core(field);
+                    }
+                } else {
                     let m = this.e_core_of(s, r.a, r.b);
                     if m != 0 {
                         if this.en.sp == s0 && mode == M_FULL {

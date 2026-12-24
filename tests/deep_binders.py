@@ -32,7 +32,7 @@ def generate(path, depth, index, expect_type):
 def main(command):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / 'deep.ndjson'
-        for depth in (65534, 65535, 65536, 65537):
+        for depth in (65534, 65535, 65536, 65537, 71500):
             for index, ty, expected in ((depth - 1, 1, 0), (depth - 1, 2, 1),
                                         (depth - 2, 2, 0), (depth, 1, 1)):
                 generate(path, depth, index, ty)
@@ -40,7 +40,7 @@ def main(command):
                 if result.returncode != expected:
                     raise SystemExit(f'{depth=} {index=} {ty=} expected {expected}, '
                                      f'got {result.returncode} {result.stderr[:250]}')
-        print('16 deep binder checks passed')
+        print('20 deep binder checks passed')
 
 
 if __name__ == '__main__':

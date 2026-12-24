@@ -54,16 +54,25 @@ fn id_at(r: *const Rec) -> u32 {
 fn key_of(r: &Rec) -> u64 {
     (nd(nd(r.a).c).a as u64) << 32 | nd(r.b).c as u64
 }
-/// The pair has no program yet. True: it has one now, and the machine code meets the node again.
+/// 0: no program. 1: the front is invalid. Otherwise the entry in the front's encoding.
+/// A later miss in this front may already have a program from an earlier lane.
 #[inline(never)]
-unsafe extern "C" fn miss(k: *mut Kernel, r: *mut Rec) -> bool {
+unsafe extern "C" fn miss(k: *mut Kernel, r: *mut Rec) -> usize {
     let k = the_kernel(k);
     let key = key_of(&*r);
-    let now = again(key);
-    if now {
-        program(k, key, (*r).a, (*r).b);
+    if !again(key) {
+        return 0;
     }
-    now
+    let ep = place(key);
+    if (*ep).key != key {
+        *ep = k.pair_compile(key, (*r).a, (*r).b);
+        // A flush invalidates all lanes. For a single slot the caller checks
+        // whether any remaining hit actually uses the overwritten slot.
+        if run::FRONT.moved != 0 {
+            return 1;
+        }
+    }
+    ep as usize - std::ptr::addr_of_mut!(CACHE.e) as usize + 31
 }
 /// The terms hold, and more is left (`left`).
 #[inline(never)]

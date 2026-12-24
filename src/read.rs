@@ -845,10 +845,6 @@ impl Kernel {
     fn read_again(&mut self, t: &mut Tables, w: &mut Window) -> R<()> {
         let (place, names, levels) = t.block;
         let first = self.facts.done.max(crate::heap::id_of(1));
-        crate::heap::clear(
-            crate::facts::pib(first) as usize,
-            crate::heap::number_of(self.ex.nfile - first) as usize * 4,
-        );
         self.ex.drop_file(first);
         self.facts.unknown = 0;
         self.ex.dedup = true;
@@ -989,7 +985,6 @@ impl Kernel {
         }
         let _ = l.write_all(bytes(crate::heap::NODES.wrapping_add(from), n + 1 - from));
         let _ = l.write_all(bytes(crate::heap::LPSETS.wrapping_add(from), n + 1 - from));
-        let _ = l.write_all(bytes(crate::facts::PIB.wrapping_add(from), n + 1 - from));
         let _ = l.flush();
     }
 }

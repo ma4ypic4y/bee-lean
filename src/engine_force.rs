@@ -139,7 +139,7 @@ impl Kernel {
         let over = len - r.mask.trailing_zeros();
         let (place, key) = unsafe {
             let key = n as u64 | (*self.cl.chain.get_unchecked(over as usize - 1) as u64) << 32;
-            (self.en.cm.as_ptr().add(std::arch::x86_64::_mm_crc32_u64(0, key) as usize & ((1 << CMB) - 1)), key)
+            (self.en.cm.as_ptr().add(std::arch::x86_64::_mm_crc32_u64(0, key) as usize >> 4 & ((1 << CMB) - 1)), key)
         };
         if unsafe { (place as *const u64).read() == key && (*place)[2] == 0 } {
             let y = unsafe { (*place)[3] };
@@ -252,7 +252,6 @@ std::arch::global_asm!(r#"
     xor esi, esi
     crc32 rsi, rdx
     and esi, {cmask}
-    shl esi, 4
     cmp [r12 + rsi + {cm}], rdx
     jne \ctx
     cmp dword ptr [r12 + rsi + {cm} + 8], 0
@@ -310,9 +309,13 @@ std::arch::global_asm!(r#"
     blsr r11, r11
     jnz .Lvar\@
     # the loop's question (`.Le1`, `.Lmix`): eight entries from the lowest variable on, if it reads no other
-    tzcnt rcx, [r8 + rbx*8]
-    shrx rax, [r8 + rbx*8], rcx
-    LKE_FLEV
+    mov rax, [r8 + rbx*8]
+    xor ecx, ecx
+    cmp rax, 255
+    jbe 7f
+    tzcnt rcx, rax
+    shrx rax, rax, rcx
+7:  LKE_FLEV
     cmp rax, 255
     ja .Lforce_loop
     shl eax, 5
@@ -381,15 +384,9 @@ std::arch::global_asm!(r#"
 .macro LKE_FPIECE m
 .Lpiece_\m:
     .set LKE_TOP, 0
-    .set LKE_LOW, 0
     .irpc i, 01234567
     .if (\m >> \i) & 1
     .set LKE_TOP, \i
-    .endif
-    .endr
-    .irpc i, 76543210
-    .if (\m >> \i) & 1
-    .set LKE_LOW, \i
     .endif
     .endr
     .irpc i, 01234567
@@ -402,8 +399,8 @@ std::arch::global_asm!(r#"
     .endif
     .endr
     LKE_FLEV
-    vmovdqu ymm0, [r9 + 4*(LKE_TOP - LKE_LOW) - 28]
-    vpand ymm0, ymm0, [r11 + 32*(\m >> LKE_LOW) - {masks}]
+    vmovdqu ymm0, [r9 + 4*LKE_TOP - 28]
+    vpand ymm0, ymm0, [r11 + 32*(\m) - {masks}]
     LKE_FASK .Lforce_miss_top
     .irpc i, 01234567
     .if (\m >> \i) & 1
@@ -616,9 +613,13 @@ lke_force_k:
     mov [r9 + rax*4], esi
     blsr r11, r11
     jnz .Llocal_next
-    tzcnt rcx, [r8 + rbx*8]
-    shrx rax, [r8 + rbx*8], rcx
-    LKE_FLEV
+    mov rax, [r8 + rbx*8]
+    xor ecx, ecx
+    cmp rax, 255
+    jbe 7f
+    tzcnt rcx, rax
+    shrx rax, rax, rcx
+7:  LKE_FLEV
     cmp rax, 255
     ja .Lforce_loop
     shl eax, 5
@@ -741,7 +742,7 @@ lke_force_ctx:
     ret
 "#,
     nodes = const BASE, chain = const CHAIN_AT, envs = const ENVS_AT as i64 - CHAIN_AT as i64, slots = const SLOTS_AT as i64 - CHAIN_AT as i64, cids = const CID_AT - CHAIN_AT, pool = const POOL_AT as i64 - CHAIN_AT as i64, imt = const IMT,
-    masks = const MASKS, eu = const EU, deep = const DEPTH as u32 * EU, cmask = const (1u32 << CMB) - 1, pmax = const PMAX, imask = const IMASK, c_old = const C_OLD,
+    masks = const MASKS, eu = const EU, deep = const DEPTH as u32 * EU, cmask = const ((1u32 << CMB) - 1) << 4, pmax = const PMAX, imask = const IMASK, c_old = const C_OLD,
     atab_at = const ATAB_AT, neng = const offset_of!(Kernel, ex.neng),
     e_off = const offset_of!(Env, off), e_len = const offset_of!(Env, len), e_ls = const offset_of!(Env, ls),
     o_range = const offset_of!(Rec, range), o_tag = const offset_of!(Rec, tag), o_flags = const offset_of!(Rec, flags), o_head = const offset_of!(Rec, head),

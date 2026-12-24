@@ -44,7 +44,7 @@ impl std::hash::Hasher for LevelHasher {
 const IDS_MAX: usize = if cfg!(tiny) { 1 << 15 } else { 1 << 26 };
 const NONE: u32 = u32::MAX;
 /// A direct-mapped memo from two ids to one. The whole key is kept; key 0 never occurs (s = 0 is answered before).
-pub const LIST_BITS: u32 = Memo2::<16>::B;
+pub const LIST_BITS: u32 = Memo2::<19>::B;
 struct Memo2<const BITS: u32>(Box<[(u64, u32)]>);
 impl<const BITS: u32> Memo2<BITS> {
     /// `--cfg tiny`: entries push each other out all the time
@@ -263,9 +263,9 @@ pub struct Levels {
     subs: Vec<(u32, LevelsId)>, // substitutions; 0: the identity
     subs_table: Index,
     /// in front of `subs_table`, by (list + 1, params); `sub_level`, `sub_list` by (level or list, substitution)
-    sub_memo: Memo2<14>,
-    level_memo: Memo2<16>,
-    list_memo: Memo2<16>,
+    sub_memo: Memo2<16>,
+    level_memo: Memo2<18>,
+    list_memo: Memo2<19>,
     room: Room,
 }
 

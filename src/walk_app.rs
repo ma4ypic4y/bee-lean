@@ -421,9 +421,10 @@ std::arch::global_asm!(
 .endm
     # is the node \n (a register) stamped with this context? edx the stamp it should have
 .macro LKE_A_STAMP n closed same
-    tzcnt rdx, qword ptr [r15 + \n*8]
+    # Keep the lowest loose variable in r11 until LKE_A_COPY.
+    tzcnt r11, qword ptr [r15 + \n*8]
     jc \closed
-    mov edx, [r13 + rdx*4]
+    mov edx, [r13 + r11*4]
     cmp edx, [r12 + \n]
     je \same
 .endm
@@ -457,13 +458,15 @@ std::arch::global_asm!(
     cmp byte ptr [r15 + r9*8 + {o_tag}], {pi}
     jne .Lutopi
 .endm
-    # rsi an application whose head is a constant with a known type (or that constant): r10d its arguments, read in the
+    # have=1: a variable result may instead be resolved to its argument in rax
+    # and the context in r10d, for the immediately following comparison.
+    # Otherwise rsi is an application of known type and r10d its arguments, read in the
     # context, as an environment (`spine_env`). Nothing is changed before \slow. The slots lie as `new_env` lays them;
     # a variable of the context is looked up at once. rax and rdx are left alone (the callers keep the types at hand in
     # them); rdi is the scratch and the node of a slot. The count is a byte, saturated at NARGS_MAX (255; 4 in the
     # narrow build: "that many or more", the plain version counts it exactly): the table has a place for every byte and
     # sends the counts below NARGS_MAX to .Lwrite, the others to .Lover, which hands over before anything is written
-.macro LKE_A_SPINE slow
+.macro LKE_A_SPINE slow have=0
     movzx ecx, byte ptr [r15 + rsi*8 + {o_nargs}]
     mov edi, [r15 + rsi*8 + {o_head}]
     mov r8d, [r12 + rdi]
@@ -545,6 +548,16 @@ std::arch::global_asm!(
     mov [rdi + r10*8 + {envs}], r9d
     mov [rdi + r10*8 + {envs} + 4], ecx
     mov [rdi + r10*8 + {envs} + 8], r8
+.if \have
+    # The temporary environment is private to this comparison. Keep
+    # the usual capacity, arity, head and level checks and reservations.
+    # A variable result reads just one slot. Pass that argument with
+    # the context to LKE_A_EQUAL, whose lookup follows any variable
+    # (including a let value) just as filling that slot would do.
+    cmp byte ptr [r15 + rax*8 + {o_tag}], {bvar}
+    je .Lselect\@
+.Lfillall\@:
+.endif
     # r9 the slot before the first one, r11 the slot of the innermost variable, r8 the number of the context as an
     # environment, above
     mov r8, [r14 + {depth}]
@@ -572,6 +585,23 @@ std::arch::global_asm!(
     jmp .Lfilled\@_\j
 .subsection 0
     .endr
+.if \have
+.subsection 1
+.Lselect\@:
+    mov r8d, [r15 + rax*8 + 8]
+    cmp r8d, ecx
+    jae .Lfillall\@
+    test r8d, r8d
+    jz 2f
+1:  mov esi, [r15 + rsi*8 + 8]
+    dec r8d
+    jnz 1b
+2:  mov eax, [r15 + rsi*8 + 12]
+    mov r10d, [r14 + {depth}]
+    lea r10d, [r10*{eu} + {eu}]
+    jmp .Lslot\@_0
+.subsection 0
+.endif
 .Lslot\@_0:
 .endm
     # the closure (e\n, e\e) while it is a variable: what stands in the slot
@@ -620,7 +650,7 @@ std::arch::global_asm!(
 .macro LKE_A_FITS slow yes
     test dword ptr [r15 + rax*8 + {o_range}], {open}
     jz 7f
-    LKE_A_SPINE \slow
+    LKE_A_SPINE \slow 1
     mov esi, eax
     mov r11d, [rsp + {f_want} + 4]
     LKE_A_EQUAL \yes, 1
@@ -635,7 +665,7 @@ std::arch::global_asm!(
 .macro LKE_A_FITS_W slow yes
     test dword ptr [r15 + rax*8 + {o_range}], {open}
     jz 7f
-    LKE_A_SPINE \slow
+    LKE_A_SPINE \slow 1
     mov esi, eax
     mov edx, [rsp]
     mov r11d, [rsp + 4]
@@ -704,8 +734,11 @@ std::arch::global_asm!(
 .endif
     cmp byte ptr [r15 + r\n*8 + {o_work}], {least}
     jb 9f
-    tzcnt rax, qword ptr [r15 + r\n*8]
-    mov eax, [r13 + rax*4 + {doms}]
+.if {attack}
+    # least_c clobbers the caller-saved index.
+    tzcnt r11, qword ptr [r15 + r\n*8]
+.endif
+    mov eax, [r13 + r11*4 + {doms}]
     movabs r8, {hash}
     mov esi, [r8 + r\n]
     imul edi, esi, {mix}
@@ -964,6 +997,7 @@ std::arch::global_asm!(
     LKE_A_MOVED
     jnz .Ldone\s
     mov edx, [r12 + rbx]
+    tzcnt r11, qword ptr [r15 + rbx*8]
     jmp .Lffresh\s
 .Lhead\s:
     mov rdi, r14
@@ -1006,6 +1040,7 @@ std::arch::global_asm!(
     pop rcx
     jnz .Lnext\s
     mov edx, [r12 + rcx]
+    tzcnt r11, qword ptr [r15 + rcx*8]
 1:  LKE_A_COPY cx .Lnext\s 1
 .Lenter\s:
     mov rdi, r14
@@ -1020,6 +1055,7 @@ std::arch::global_asm!(
     pop rcx
     jnz .Lnext\s
     mov edx, [r12 + rcx]
+    tzcnt r11, qword ptr [r15 + rcx*8]
     jmp .Lfresh\s
 .Ldone\s:
     .if \first
@@ -1185,6 +1221,7 @@ lke_app:
     mov rcx, [rbx]
     mov ecx, [r15 + rcx*8 + 12]
     mov edx, [r12 + rcx]
+    tzcnt r11, qword ptr [r15 + rcx*8]
     jmp .Lafresh
 
     # The lambda or `let` rcx has the type (r9d, r10d) (`has_type_under` in walk.rs). The frame: [rbp - 8] the place of
@@ -1579,6 +1616,7 @@ lke_app:
     mov r8, [r14 + {depth}]
     jnz .Luseen_ld
     mov edx, [r12 + rbx]
+    tzcnt r11, qword ptr [r15 + rbx*8]
     jmp .Lufresh
 .Ludclosed:
     cmp dword ptr [r12 + rcx], -1
@@ -1596,6 +1634,7 @@ lke_app:
     mov ecx, [r15 + rbx*8 + 8]
     jnz .Lutype
     mov edx, [r12 + rcx]
+    tzcnt r11, qword ptr [r15 + rcx*8]
     jmp .Ludfresh
 .Lubclosed:
     cmp dword ptr [r12 + rbx], -1
@@ -1612,6 +1651,7 @@ lke_app:
     LKE_A_MOVED call
     jnz .Lubseen_s
     mov edx, [r12 + rbx]
+    tzcnt r11, qword ptr [r15 + rbx*8]
     jmp .Lubfresh
 .Lusee:
     mov [rsp], r9d

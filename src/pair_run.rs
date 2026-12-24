@@ -21,6 +21,8 @@
 //!    (`.Lpb_no`, each stop).
 //! 4. What the front has found holds as long as no entry of `CACHE` gets another key. `program` and `forget` say so in
 //!    `FRONT.moved`, and a new front begins behind the node (or at it).
+//!    A single insertion in miss can also be validated locally. Both direct hits and hits through
+//!    .Lpb_may have the entry in .Lpb_found. A future miss still checks the full key in Rust.
 //! 5. The last eight of a part may be fewer: what lies behind the end is read and cut out of the mask.
 //!
 //! A gather takes a word for a number with a sign (`BELOW`), and it needs a register of ones each time, which it
@@ -438,13 +440,14 @@ std::arch::global_asm!(
     "  LKE_PB_FRONT 1",
     "  LKE_PB_GO",
     ".Lpb_may:", // a question of a node whose parts may both be clean: F_CLEAN goes there before the answer
+    "  mov eax, dword ptr [.Lpb_found + rcx]",
+    ".Lpb_may_at:",
     "  mov edi, dword ptr [rbp + rbx + 8]",
     "  mov esi, dword ptr [rbp + rbx + 12]",
     "  mov r11d, dword ptr [r9 + rdi*8 + 28]",
     "  and r11d, dword ptr [r9 + rsi*8 + 28]",
     "  and r11d, {F_CLEAN} << 8",
     "  or dword ptr [rbp + rbx + 28], r11d",
-    "  mov eax, dword ptr [.Lpb_found + rcx]",
     "  mov edx, dword ptr [{CACHE} + 128 - 31 + rax + 16]",
     "  jmp qword ptr [{CACHE} + 128 - 31 + rax + 8]",
     ".Lpb_binder:", // it is clean only if both parts are; is its type a sort?
@@ -464,8 +467,18 @@ std::arch::global_asm!(
     ".Lpb_miss:", // F_CLEAN stands there for the case that the answer is yes: it goes at each stop
     "  and dword ptr [rbp + rbx + 28], ~({F_CLEAN} << 8)",
     "  LKE_PB_STOP {MISS}, {BY_MISS}",
-    "  test al, al",
-    "  jz .Lpb_go",
+    "  cmp rax, 1",
+    "  jb .Lpb_go",
+    "  je .Lpb_replay",
+    // The mask in r14d has one bit per pending lane. Only a hit in the
+    // replaced slot needs replay. Restore provisional F_CLEAN at may_at.
+    "  vmovd xmm1, eax",
+    "  vpbroadcastd ymm1, xmm1",
+    "  vpcmpeqd ymm1, ymm1, ymmword ptr [rip + .Lpb_found]",
+    "  vpmovmskb edx, ymm1",
+    "  test edx, r14d",
+    "  jz .Lpb_may_at",
+    ".Lpb_replay:",
     "  mov rsi, rbx", // its program is there: the node is met again
     "  jmp .Lpb_from",
     ".Lpb_rest:",

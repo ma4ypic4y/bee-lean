@@ -267,7 +267,7 @@ impl Kernel {
                 }
                 slot = h as usize & ((1 << IMB) - 1);
                 let e = *self.en.im.get_unchecked(slot);
-                if e.n == n && e.dls == lsk << 6 | d && e.kind == 0 {
+                if e.n == n && e.dls == lsk << 6 | d {
                     if if big { e.e[1] == u32::MAX - 1 && self.e_big_key_eq(e.e[0], r, d, p) } else { e.e == key } {
                         self.e_hit("the memo of instantiation", e.r, |k| k.e_parts(n, r, p, lsk, d));
                         return e.r;
@@ -280,7 +280,7 @@ impl Kernel {
             if big {
                 key = [self.e_big_key(r, d, p), u32::MAX - 1, 0, 0]
             }
-            unsafe { *self.en.im.get_unchecked_mut(slot) = IMemo { n, dls: lsk << 6 | d, e: key, r: y, kind: 0 } }
+            unsafe { *self.en.im.get_unchecked_mut(slot) = IMemo { n, dls: lsk << 6 | d, e: key, r: y } }
         }
         y
     }
@@ -415,7 +415,7 @@ impl Kernel {
             let pos = p.offset_from(self.en.pool.as_ptr()) as usize;
             let id = *self.en.cid.get_unchecked(pos - (r.mask >> d).trailing_zeros() as usize);
             let key = n as u64 | (id as u64) << 32;
-            let i = _mm_crc32_u64(d as u64, key) as usize & ((1 << CMB) - 1);
+            let i = _mm_crc32_u64(d as u64, key) as usize >> 4 & ((1 << CMB) - 1);
             let e = self.en.cm.as_ptr().add(i);
             if (e as *const u64).read() == key && (*e)[2] == d {
                 let y = (*e)[3];
@@ -726,7 +726,7 @@ impl Kernel {
         self.e_deep();
         let slot = unsafe { _mm_crc32_u64(_mm_crc32_u64(d as u64, n as u64), c as u64) } as usize & ((1 << IMB) - 1);
         let e = self.en.im[slot];
-        if e.n == n && e.dls == d && e.kind == 1 && e.e[0] == c {
+        if e.n == (n | 1) && e.dls == d && e.e[0] == c {
             return e.r;
         }
         let y = match r.tag {
@@ -752,7 +752,7 @@ impl Kernel {
             }
             _ => n,
         };
-        self.en.im[slot] = IMemo { n, dls: d, e: [c, 0, 0, 0], r: y, kind: 1 };
+        self.en.im[slot] = IMemo { n: n | 1, dls: d, e: [c, 0, 0, 0], r: y };
         y
     }
 

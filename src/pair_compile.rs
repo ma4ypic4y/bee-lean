@@ -1504,6 +1504,21 @@ impl Kernel {
     pub(super) unsafe fn pair_compile(&mut self, key: u64, f: u32, x: u32) -> Ent {
         let start = room();
         let (a, mode, b) = ((key >> 32) as u32, key as u32 & 3, key as u32 & !3);
+        st().st.miss += 1;
+        // The root step of walk sometimes decides the whole program before it
+        // needs a single cell. Leave the scratch and its generation untouched.
+        if mode == 0 && !COUNT {
+            let (p, q) = (nd(a), nd(b));
+            if a == b && fixed(p, 0, 0) {
+                return Ent { key, run: at_yes(), off: 0, kind: 1 };
+            }
+            if (p.tag != q.tag && p.tag != BVAR && q.tag != BVAR)
+                || (p.tag == CONST && q.tag == CONST && p.a != q.a)
+                || (p.tag == APP && q.tag == APP && p.nargs != q.nargs)
+            {
+                return Ent { key, run: LKE_PAIR_WAYS[3], off: 0, kind: 0 };
+            }
+        }
         let s = sc();
         // the layers of the last program are empty again, those behind them are (with the first program all are filled)
         let (mut t, last) = (0, last_layer());
@@ -1526,7 +1541,6 @@ impl Kernel {
         }
         s.head = [f, x];
         s.s1 = if mode == 0 { 1 } else { 2 };
-        st().st.miss += 1;
         let mut c = Comp { k: self };
         c.spines(nd(a).range as u32, if mode == 0 { nd(b).range as u32 } else { 0 });
         match mode {

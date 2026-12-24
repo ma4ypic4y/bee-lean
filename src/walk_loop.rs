@@ -38,14 +38,14 @@ pub(super) static mut LKE_W_BASE: u64 = 0;
 /// Where the substituted level lists are remembered, for the machine code.
 #[no_mangle]
 static mut LKE_W_LISTS: u64 = 0;
-/// The level lists of two heads, remembered where the machine code found them the same number: 4096 entries of
+/// The level lists of two heads, remembered where the machine code found them the same number: 65536 entries of
 /// (level list of head x, ls of x, level list of head y, ls of y), 16 bytes each; `tiny` has 4. The answer depends on
 /// the level list of a head and the substitution of its environment, not on the head node: level lists are interned,
 /// so one constant's occurrences share them, and the key is the same for all. Key 0 is empty and stands for two empty
 /// lists, which are equal. Only nodes of the file (below 2^31) are written, and the answer stays true: level lists and
 /// substitutions never change. The plain version never reads it, so it needs no second table in the audit build;
 /// nothing is emptied when the engine's nodes are dropped (no node is in it).
-const HEADS_BITS: u32 = if cfg!(tiny) { 2 } else { 12 };
+const HEADS_BITS: u32 = if cfg!(tiny) { 2 } else { 16 };
 const HEADS: usize = 1 << HEADS_BITS;
 #[repr(C, align(16))]
 struct Heads([[u64; 2]; HEADS]);
@@ -1070,9 +1070,9 @@ std::arch::global_asm!(r"
     call .Lw_shape
 .endm
 # the arguments of the pair in work, the last one first
-.macro LKE_W_ARGS gen
+.macro LKE_W_ARGS gen masked=0
 .Larg\@:
-.if \gen == 1
+.if (\gen == 1) || \masked
     shl qword ptr [rsp + 32], 1
     jc .Lnext\@
 .endif
@@ -1087,9 +1087,8 @@ std::arch::global_asm!(r"
     cmp ecx, edx
     je .Lsame\@
 .Ltwo\@:
-    vmovd xmm0, ecx
+    vpinsrd xmm0, xmm3, ecx, 0
     vpinsrd xmm0, xmm0, edx, 2
-    vpblendd xmm0, xmm0, xmm3, 10
 .if \gen
     vmovdqa xmm1, xmm5
 .endif
@@ -1129,7 +1128,7 @@ std::arch::global_asm!(r"
     jz .Lend\@
     mov ebx, [r8 + rbx*8 + {o_a}]
     mov ebp, [r8 + rbp*8 + {o_a}]
-.if \gen
+.if \gen || \masked
     jmp .Larg\@
 .else
     mov ecx, [r8 + rbx*8 + {o_b}]
@@ -1170,9 +1169,9 @@ std::arch::global_asm!(r"
     # a variable on the side of x only
 .Lxonly\@:
     LKE_W_VAR \gen, rcx, ecx, r9, 20
-    mov eax, ecx
-    cmp eax, edx
+    cmp ecx, edx
     je .Lmaybe_x\@
+    mov eax, ecx
     # node 0 has a tag of its own (NIL): above BVAR is no variable and no node 0, equal is a variable again
     cmp byte ptr [r8 + rax*8 + {o_tag}], {bvar}
     ja .Lxpair\@
@@ -1182,9 +1181,8 @@ std::arch::global_asm!(r"
     jne .Lxpair\@
     inc dword ptr [rip + {walk} + {pairs}]
 .if {trace}
-    vpinsrd xmm2, xmm3, edx, 2
-    vmovq xmm0, rcx
-    vpblendd xmm0, xmm2, xmm0, 3
+    vpinsrq xmm0, xmm3, rcx, 0
+    vpinsrd xmm0, xmm0, edx, 2
 .if \gen
     vpxor xmm1, xmm1, xmm1
     vpblendd xmm1, xmm5, xmm1, 2
@@ -1201,9 +1199,8 @@ std::arch::global_asm!(r"
     je .Lnext\@
     jmp .Lw_no
 .Lxpair\@:
-    vpinsrd xmm2, xmm3, edx, 2
-    vmovq xmm0, rcx
-    vpblendd xmm0, xmm2, xmm0, 3
+    vpinsrq xmm0, xmm3, rcx, 0
+    vpinsrd xmm0, xmm0, edx, 2
 .if \gen
     vpxor xmm1, xmm1, xmm1
     vpblendd xmm1, xmm5, xmm1, 2
@@ -1214,8 +1211,7 @@ std::arch::global_asm!(r"
     # the node behind the variable is the other side's node (edx), no variable: closed, or in the same environment and no binder
     test dword ptr [r8 + rdx*8 + {o_range}], {open}
     jz .Lnext\@
-    mov rax, rcx
-    shr rax, 32
+    rorx rax, rcx, 32
     vpextrd esi, xmm3, 3
     cmp eax, esi
     jne .Lxpair\@
@@ -1227,9 +1223,9 @@ std::arch::global_asm!(r"
     # on the side of y only
 .Ly\@:
     LKE_W_VAR \gen, rdx, edx, r10, 16
-    mov eax, edx
-    cmp ecx, eax
+    cmp ecx, edx
     je .Lmaybe_y\@
+    mov eax, edx
     cmp byte ptr [r8 + rax*8 + {o_tag}], {bvar}
     ja .Lypair\@
     je .Lagain\@
@@ -1267,8 +1263,7 @@ std::arch::global_asm!(r"
 .Lmaybe_y\@:
     test dword ptr [r8 + rcx*8 + {o_range}], {open}
     jz .Lnext\@
-    mov rax, rdx
-    shr rax, 32
+    rorx rax, rdx, 32
     vpextrd esi, xmm3, 1
     cmp eax, esi
     jne .Lypair\@
@@ -1480,6 +1475,17 @@ lke_w_first:
     vpinsrd xmm1, xmm1, dword ptr [rip + {walk} + {round}], 2
     LKE_W_ARGS 0
 .Lw_others:
+    # A proof bit alone needs no local-binder machinery. REST still
+    # requires the general loop, even if both counters are zero.
+    vmovq rax, xmm1
+    test rax, rax
+    jnz .Lw_bound
+    bt r15, 32
+    jc .Lw_bound
+    mov rsi, [r14 + 32]
+    vpinsrd xmm1, xmm1, dword ptr [rip + {walk} + {round}], 2
+    jmp .Lw_masked
+.Lw_bound:
     # the loop with binders reads k, l and the binders from [rsp] (LKE_W_VAR)
     vmovdqu [rsp], ymm3
     add r9d, [r14 + 20]
@@ -1496,6 +1502,7 @@ lke_w_first:
     mov eax, r15d
     neg eax
     shlx rax, [r14 + 32], rax
+.Lw_bound_mask:
     mov [rsp + 32], rax
     LKE_W_ARGS 1
     # The first pair of a comparison that is two spines of one constant: the registers are set as `.Lw_take` leaves
@@ -1520,6 +1527,9 @@ lke_w_first:
     lea r10, [r11 + r10*8 - 8]
     LKE_W_ARGS 0
 .Lw_first_others:
+    vmovq rax, xmm1
+    test rax, rax
+    jz .Lw_masked
     vmovdqu [rsp], ymm3
     vpextrd eax, xmm1, 1
     add r9d, eax
@@ -1532,8 +1542,18 @@ lke_w_first:
     mov eax, r15d
     neg eax
     shlx rax, rsi, rax
+    jmp .Lw_bound_mask
+.Lw_masked:
+    # Both counters zero and no REST. Preserve the proof mask across
+    # nested calls just as in gen 1, but keep the pair in ymm3 and the
+    # current counters and round in xmm1 as in gen 0.
+    lea r9, [r11 + r9*8 - 8]
+    lea r10, [r11 + r10*8 - 8]
+    mov eax, r15d
+    neg eax
+    shlx rax, rsi, rax
     mov [rsp + 32], rax
-    LKE_W_ARGS 1
+    LKE_W_ARGS 0, 1
 .Lw_yes:
     mov eax, 1
     jmp .Lw_out

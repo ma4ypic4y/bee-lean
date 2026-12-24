@@ -189,10 +189,10 @@ pub const SEEN_AT: usize = behind(ATAB_AT + TAB_BYTES, FAR);
 /// Here the next module's tables begin.
 pub const HEAP_END: usize = behind(SEEN_AT + by_id::<u32>(1 << 32), FAR);
 const ETAB_BITS: u32 = 29; // slots of the engine's table at its largest: E_MAX nodes fill half of it
-/// Its first size, and the size it goes to when that is half full: big enough for E_KEEP nodes, so that a node is
-/// entered twice at most.
+/// Initial and large-file capacities. Keep room for an entire cache epoch
+/// at half load. An individual declaration may still grow the table.
 const ETAB_MIN: usize = if cfg!(tiny) { 1 << 10 } else { 1 << 23 };
-const ETAB_BIG: usize = if cfg!(tiny) { 1 << 12 } else { 1 << 26 };
+const ETAB_BIG: usize = if cfg!(tiny) { 1 << 12 } else { 1 << 28 };
 /// The same for the table of all other nodes, which are fewer: one in eight on `mathlib`.
 const OTAB_MIN: usize = if cfg!(tiny) { 1 << 8 } else { 1 << 22 };
 /// The last number of a counter that tells one use of a table from the next (`round` in walk_eq.rs, `check` in engine.rs, `gen`
@@ -207,7 +207,8 @@ const ERAS: u32 = if cfg!(tiny) { 20_000 } else { u32::MAX };
 /// So many searches in one run (`Search`); more is exit 2.
 const SEARCHES: u32 = if cfg!(tiny) { 20_000 } else { u32::MAX };
 /// The engine's nodes are dropped at the next declaration when there are more than this (memory: about 60 bytes each).
-pub const E_KEEP: u32 = if cfg!(tiny) { 0 } else { 33_000_000 };
+pub const E_KEEP: u32 = if cfg!(tiny) { 0 } else { 103_000_000 };
+const _: () = assert!((E_KEEP as usize) < ETAB_BIG / 2);
 /// More nodes of the engine: exit 2. Every node is then below `IDS`, and what packs an id with other bits leaves it
 /// room for that (rule 13).
 pub const E_MAX: u32 = 1 << 28;
@@ -596,18 +597,28 @@ fn efull(atab: usize) -> u32 {
 impl Exprs {
     /// `bytes`: size of the export, for the size of the file's table.
     pub fn new(bytes: usize) -> Exprs {
+        forget_extent();
         // a line of an export has 40 bytes or more; at most 2/3 of the slots are used, else the table grows
         let slots = (bytes / 40).next_power_of_two().clamp(1 << 16, 1 << 30);
         // a declaration's check makes a node or so for every 180 bytes of a library's export (5.4 per KB on Lean's own,
         // 6.0 on Lake's): a file that would fill the first table begins with the next one. A wrong guess costs one growth
         let atab = if !cfg!(tiny) && bytes / 180 > ETAB_MIN / 2 { ETAB_BIG } else { ETAB_MIN };
+        // Estimate non-application nodes from export bytes using the same
+        // density as atab and the observed one-in-eight share. Avoid a full
+        // scan of all engine nodes to rehash only the non-applications.
+        // Keep the original geometric capacities and the 50% growth rule.
+        let etab = if !cfg!(tiny) && bytes / (180 * 8) > OTAB_MIN / 2 {
+            8 * OTAB_MIN
+        } else {
+            OTAB_MIN
+        };
         Exprs {
             nfile: id_of(1),
             neng: E0,
             ftab: slots,
             efull: efull(atab),
-            etab: OTAB_MIN,
-            oleft: OTAB_MIN as u32 / 2,
+            etab,
+            oleft: etab as u32 / 2,
             atab,
             reading: false,
             dedup: true,
@@ -936,6 +947,7 @@ impl Exprs {
     }
     /// Forget the file's nodes from `first` on.
     pub fn drop_file(&mut self, first: u32) {
+        forget_extent();
         #[cfg(any(audit, tiny, narrow, alike_judge))]
         crate::alike::none_from(first);
         let n = number_of(self.nfile - first) as usize;
@@ -954,11 +966,13 @@ impl Exprs {
     #[cold]
     #[inline(never)]
     fn grow_others(&mut self) {
-        // eight times the slots: from there it grows once at most. At its largest E_MAX nodes fill half of it
+        // Above 32M slots, double instead of allocating 1 GiB at once.
+        // Rehash every non-application and retain the same load limit.
         if self.etab >= 1 << ETAB_BITS {
             limit("too many terms for the table")
         }
-        let new = (8 * self.etab).min(1 << ETAB_BITS);
+        let factor = if self.etab >= 1 << 25 { 2 } else { 8 };
+        let new = (factor * self.etab).min(1 << ETAB_BITS);
         clear(ETAB as usize, self.etab * 4);
         #[cfg(any(audit, tiny))]
         cleared(ETAB as usize, new * 4);
@@ -1218,9 +1232,26 @@ impl Rec {
     }
 }
 
+// Building a long chain of binders asks for the previous body's exact
+// extent at every step. Cache only the last *file* record. Its structural
+// children are immutable until the reader rolls back. Temporary records
+// and local copies must never be cached by address. Zero is no record.
+thread_local! {
+    static LAST_EXTENT: std::cell::Cell<(usize, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+pub(crate) fn forget_extent() {
+    LAST_EXTENT.with(|last| last.set((0, 0)));
+}
+
 #[cold]
 #[inline(never)]
 fn exact_extent(root: &Rec) -> u32 {
+    let addr = root as *const Rec as usize;
+    let (previous, span) = LAST_EXTENT.with(|last| last.get());
+    if addr == previous {
+        return span;
+    }
     // Only traverse saturated children. An unsaturated child is exact,
     // including the effect of every binder below it.
     // Bound cumulative work when many consecutive binders saturate.
@@ -1249,12 +1280,17 @@ fn exact_extent(root: &Rec) -> u32 {
                     };
                     left.set(rest);
                 });
+                if (rec(NU) as usize..rec(E0) as usize).contains(&addr) {
+                    LAST_EXTENT.with(|last| last.set((addr, top)));
+                }
                 return top;
             };
             r = nd(x);
             d = depth;
             if r.range < RANGE_MAX {
                 top = top.max((r.range as u32).saturating_sub(d));
+            } else if rec(x) as usize == previous {
+                top = top.max(span.saturating_sub(d));
             } else if seen.insert((x, d)) {
                 if seen.len() > 1 << 20 { limit("too many deep expression paths"); }
                 break;

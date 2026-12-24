@@ -12,7 +12,7 @@ use std::arch::x86_64::*;
 const BINDERS: u32 = if cfg!(tiny) { 33_000 } else { u32::MAX };
 
 /// Closures of this much work without local binders are built and compared as nodes; smaller ones are walked.
-const BUILD: u8 = 8;
+const BUILD: u8 = 1;
 /// No environment is made for an unfolding when the slots are used up to here.
 const SOFT: u32 = 1 << 25;
 #[inline(always)]
