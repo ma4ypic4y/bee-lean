@@ -76,7 +76,7 @@ impl Asking {
         // not wide: the range is at most 64 and the mask exact, so each bit is a variable of x's node; a closure's
         // environment has them all
         #[cfg(audit)]
-        if r.range as u32 > v.len {
+        if r.extent() > v.len {
             limit("AUDIT: a variable outside its environment")
         }
         *beside = if r.flags & F_LP != 0 { (v.ls as u64) << 1 | 1 } else { 1 };

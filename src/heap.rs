@@ -51,14 +51,8 @@ pub const F_TD: u8 = 64;
 pub const F_OK: u8 = 128;
 /// The flags a node gets from its children. The others belong to one node.
 pub const F_JOIN: u8 = F_LP | F_WIDE | F_BIG;
-/// This range or a higher one: a variable of this number - 1 or more is loose here. No binder is ever made over such a
-/// body, the run ends there (`facts`, `read_fast::wide`): 16 bits cannot say what is left of it. So `range` is exact in
-/// every closed term, and a full one belongs to an open term, which `root` refuses. The engine closes its terms with
-/// binders, too; where it lowers a range without one (an instantiation), it does so in the body of a lambda or `let`
-/// that was made, and that body was not full. (It once stayed full under every binder: closed terms came to the walk as
-/// open ones, and a version of it that read the stamp's key on trust took them for walked. A test builds such terms:
-/// 65,535 binders and more over one node.) The tiny build ends at 2100: the judge of `pair` makes variables up to 2000,
-/// and two of the small files go down to 1999.
+/// Saturated range. Recover it from the expression before subtracting a binder
+/// or enumerating substitutions. The 64-bit mask is conservative for wide terms.
 pub const RANGE_MAX: u16 = if cfg!(tiny) { 2100 } else { u16::MAX };
 // Fields that run full and have an exact way out. `--cfg narrow` makes them full almost at once: every answer must stay
 // as it is (rule 14). That build reads with the plain reader alone, whose templates write these fields themselves.
@@ -487,7 +481,15 @@ pub const NONE: ExprId = u32::MAX;
 #[inline(always)]
 fn facts(tag: u8, a: u32, b: u32, c: u32, id: u32, lp: bool) -> Rec {
     let mut r = Rec { mask: 0, a, b, c, head: id, cell: 0, range: 0, tag, flags: 0, nargs: 0, work: 0 };
-    let up = |n: u16| if n >= RANGE_MAX { limit("too many open binders") } else { n.saturating_sub(1) };
+    let up = |x: &Rec| {
+        if x.range < RANGE_MAX {
+            x.range.saturating_sub(1)
+        } else {
+            let span = x.extent();
+            if span as usize >= crate::clo::DEPTH { limit("too many open binders") }
+            (span - 1).min(RANGE_MAX as u32) as u16
+        }
+    };
     let under = |x: &Rec| x.mask >> 1 | if x.range as u32 > MASK_BITS { 1 << (MASK_BITS - 1) } else { 0 };
     match tag {
         APP => {
@@ -504,7 +506,7 @@ fn facts(tag: u8, a: u32, b: u32, c: u32, id: u32, lp: bool) -> Rec {
             let (f, x) = (nd(a), nd(b));
             r.mask = f.mask | under(x);
             r.cell = f.cell.max(x.cell);
-            r.range = f.range.max(up(x.range));
+            r.range = f.range.max(up(x));
             r.flags = f.flags | x.flags;
             r.work = f.work.saturating_add(x.work);
         }
@@ -512,7 +514,7 @@ fn facts(tag: u8, a: u32, b: u32, c: u32, id: u32, lp: bool) -> Rec {
             let (f, v, x) = (nd(a), nd(b), nd(c));
             r.mask = f.mask | v.mask | under(x);
             r.cell = f.cell.max(x.cell).max(v.cell);
-            r.range = f.range.max(v.range).max(up(x.range));
+            r.range = f.range.max(v.range).max(up(x));
             r.flags = f.flags | x.flags | v.flags;
             r.work = f.work.saturating_add(x.work).saturating_add(v.work);
         }
@@ -676,7 +678,7 @@ impl Exprs {
     pub fn loose(&self, e: ExprId) -> u32 {
         let r = nd(e).range;
         if r == RANGE_MAX {
-            loose_slow(e)
+            exact_extent(nd(e))
         } else {
             r as u32
         }
@@ -1199,28 +1201,66 @@ unsafe fn app_facts(to: *mut Rec, a: u32, b: u32) {
     to.byte_add(std::mem::offset_of!(Rec, a)).cast::<u64>().write(app_key(a, b));
     _mm_store_si128((to as *mut __m128i).add(1), r);
 }
-/// `range` overflowed somewhere below: the exact answer by a walk.
+impl Rec {
+    #[inline(always)]
+    pub(crate) fn extent(&self) -> u32 {
+        if self.range < RANGE_MAX {
+            self.range as u32
+        } else {
+            exact_extent(self)
+        }
+    }
+
+    // A compact span larger than the depth already proves an open term.
+    #[inline(always)]
+    pub(crate) fn bound_by(&self, depth: u32) -> bool {
+        self.range as u32 <= depth && (self.range != RANGE_MAX || exact_extent(self) <= depth)
+    }
+}
+
 #[cold]
 #[inline(never)]
-fn loose_slow(e: ExprId) -> u32 {
-    let mut seen: std::collections::HashSet<(u32, u32)> = Default::default();
-    let mut stack = vec![(e, 0u32)];
+fn exact_extent(root: &Rec) -> u32 {
+    // Only traverse saturated children. An unsaturated child is exact,
+    // including the effect of every binder below it.
+    // Bound cumulative work when many consecutive binders saturate.
+    // The checker processes one export per process on a single thread.
+    thread_local! {
+        static LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(1 << 24) };
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = Vec::new();
     let mut top = 0u32;
-    while let Some((x, d)) = stack.pop() {
-        let r = nd(x);
-        if r.range != RANGE_MAX && (r.range as u32) <= d || !seen.insert((x, d)) {
-            continue;
-        }
+    let (mut r, mut d) = (root, 0u32);
+    loop {
         match r.tag {
-            BVAR => top = top.max(r.a.saturating_add(1).saturating_sub(d)),
+            BVAR => top = top.max(r.a.saturating_sub(d).saturating_add((r.a >= d) as u32)),
             APP => stack.extend([(r.a, d), (r.b, d)]),
             LAM | PI => stack.extend([(r.a, d), (r.b, d + 1)]),
             LET => stack.extend([(r.a, d), (r.b, d), (r.c, d + 1)]),
             PROJ => stack.push((r.c, d)),
-            _ => {}
+            _ => limit("unexpected saturated expression"),
+        }
+        loop {
+            let Some((x, depth)) = stack.pop() else {
+                LEFT.with(|left| {
+                    let Some(rest) = left.get().checked_sub(seen.len() + 1) else {
+                        limit("deep expression traversal budget exhausted")
+                    };
+                    left.set(rest);
+                });
+                return top;
+            };
+            r = nd(x);
+            d = depth;
+            if r.range < RANGE_MAX {
+                top = top.max((r.range as u32).saturating_sub(d));
+            } else if seen.insert((x, d)) {
+                if seen.len() > 1 << 20 { limit("too many deep expression paths"); }
+                break;
+            }
         }
     }
-    top
 }
 
 impl Kernel {

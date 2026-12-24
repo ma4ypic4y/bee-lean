@@ -373,8 +373,8 @@ impl Kernel {
                 LET => r.c,
                 _ => continue,
             };
-            if nd(body).range >= RANGE_MAX {
-                limit(&format!("AUDIT: the binder {n} over a full range"))
+            if nd(body).extent() as usize >= crate::clo::DEPTH {
+                limit(&format!("AUDIT: the binder {n} over an unsupported range"))
             }
         }
         if !self.facts.alone {

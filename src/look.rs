@@ -163,7 +163,7 @@ impl Kernel {
             return false;
         }
         let wide = r.range as u32 > crate::heap::MASK_BITS;
-        let n = env(x.e).len.min(r.range as u32);
+        let n = env(x.e).len.min(r.extent());
         if left == 0 || n > *seen {
             return true;
         }

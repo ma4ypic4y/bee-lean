@@ -414,7 +414,7 @@ impl Run {
         let p = self.node();
         if *pa.add(29) & F_WIDE != 0 {
             wide(&mut *(p as *mut Rec), &*(pf as *const Rec), &*(pa as *const Rec), TAG);
-            // the cursor meets it again and ends the run, if the line is what it looks like
+            // the cursor recomputes the exact range before discharging the binder
             if (*(pa as *const Rec)).range >= RANGE_MAX {
                 self.bad = _mm256_set1_epi8(-1)
             }
