@@ -777,6 +777,59 @@ impl Kernel {
         Ok(ind.flags.has_eta && args.len() == ind.num_params as usize)
     }
 
+    /// Compare under all the missing binders of a partial K or structure
+    /// recursor, including its major. The one-binder case stays in partial_side.
+    /// Reuse reduce_rec so a neutral major with incompatible indices stays stuck.
+    fn partial_rec(&mut self, x: ExprId, mut y: ExprId, flip: bool) -> R<Out> {
+        let head = self.head(x);
+        let Node::Const(name, _) = self.node(head) else { return Ok(Out::No) };
+        let Some(rec) = self.env.rec(name) else { return Ok(Out::No) };
+        let major = rec.major_idx();
+        if crate::heap::nargs(x) >= major || rec.rules.is_empty()
+            || !(rec.k || self.env.induct(rec.major).is_some_and(|i| i.flags.has_eta))
+        {
+            return Ok(Out::No);
+        }
+        let (_, mut args) = self.spine(x);
+        let mut tx = self.infer(x, false)?;
+        let mut ty = self.infer(y, false)?;
+        let mut opened = 0;
+        let out = (|| {
+            while args.len() <= major {
+                self.guard()?;
+                if self.spoilt() || Self::budget_tick() {
+                    return Ok(Out::Exceeded);
+                }
+                tx = self.whnf(tx)?;
+                ty = self.whnf(ty)?;
+                let (Node::Pi(d, u), Node::Pi(e, v)) = (self.node(tx), self.node(ty)) else {
+                    return Ok(Out::No);
+                };
+                if d != e {
+                    let same = self.def_eq_core(d, e)?;
+                    if same != Out::Yes {
+                        return Ok(same);
+                    }
+                }
+                let c = self.open(d);
+                opened += 1;
+                args.push(c);
+                y = self.mk_app(y, c);
+                if args.len() <= major {
+                    tx = self.instantiate(u, c);
+                    ty = self.instantiate(v, c);
+                }
+            }
+            let Some((rhs, vs)) = self.reduce_rec(head, &args, false)? else {
+                return Ok(Out::No);
+            };
+            let w = self.mk_apps(rhs, &vs);
+            if flip { self.def_eq_core(y, w) } else { self.def_eq_core(w, y) }
+        })();
+        self.close(opened);
+        out
+    }
+
     fn partial_side(&mut self, e: ExprId) -> R<Option<ExprId>> {
         let (h, args) = self.spine(e);
         let Node::Const(n, _) = self.node(h) else {
@@ -1317,6 +1370,13 @@ impl Kernel {
                     Out::No => {}
                     Out::Exceeded => return Ok(Out::Exceeded),
                 }
+            }
+        }
+        for (x, y) in [(a, b), (b, a)] {
+            match self.partial_rec(x, y, x != a)? {
+                Out::Yes => return Ok(self.yes(a, b)),
+                Out::Exceeded => return Ok(Out::Exceeded),
+                Out::No => {}
             }
         }
         // 13

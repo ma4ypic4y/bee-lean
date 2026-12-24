@@ -1582,6 +1582,18 @@ impl Kernel {
             }
             let i = inf(h.a);
             let k = nargs(x);
+            if i.kind == K_REC && i.flags & (I_K | I_ETA) != 0 && i.nrules != 0 {
+                let major = i.np as usize + i.nm as usize + i.ni as usize;
+                if k < major {
+                    if self.e_partial_rec(x, y, major + 1 - k, x != a) {
+                        return true;
+                    }
+                    if self.en.over {
+                        return false;
+                    }
+                    continue;
+                }
+            }
             let one = i.kind == K_CTOR && k < i.np as usize + i.nf as usize && inf(i.ind).flags & I_ETA != 0
                 || i.kind == K_REC
                     && k == i.np as usize + i.nm as usize + i.ni as usize
@@ -1622,6 +1634,56 @@ impl Kernel {
         }
         false
     }
+    /// A partial recursor may lack indices or even earlier arguments as
+    /// well as the major. Open both telescopes through the major, applying
+    /// the same fresh neutral at each step. No expansion proves equality by
+    /// itself: the recursor has to reduce and the resulting terms must agree.
+    #[cold]
+    #[inline(never)]
+    fn e_partial_rec(&mut self, mut x: u32, mut y: u32, count: usize, flip: bool) -> bool {
+        let mut tx = self.e_type(x);
+        if self.en.over {
+            return false;
+        }
+        let mut ty = self.e_type(y);
+        for j in 0..count {
+            if self.en.over || self.e_tick() {
+                return false;
+            }
+            tx = self.e_whnf(tx);
+            if self.en.over || nd(tx).tag != PI {
+                return false;
+            }
+            ty = self.e_whnf(ty);
+            if self.en.over || nd(ty).tag != PI {
+                return false;
+            }
+            let (d, e) = (nd(tx).a, nd(ty).a);
+            if !self.e_conv(d, e) || self.en.over {
+                return false;
+            }
+            let serial = nd(x).cell.max(nd(y).cell).max(nd(tx).cell).max(nd(ty).cell);
+            let v = self.mk_cell(d, serial as u32, 0);
+            x = self.mk_app(x, v);
+            y = self.mk_app(y, v);
+            if j + 1 < count {
+                tx = self.e_inst1(nd(tx).b, v);
+                if self.en.over {
+                    return false;
+                }
+                ty = self.e_inst1(nd(ty).b, v);
+            }
+        }
+        // The major is a fresh CELL without a value. At a recursor head
+        // only its ordinary iota rule can move this application. In
+        // particular K still checks the constructor type against the indices.
+        let w = self.e_core(x);
+        if self.en.over || w == x {
+            return false;
+        }
+        if flip { self.e_conv(y, w) } else { self.e_conv(w, y) }
+    }
+
     /// The domain of a function's type; None: n is no function.
     fn e_dom_of(&mut self, n: u32) -> Option<u32> {
         let t = self.e_type(n);
