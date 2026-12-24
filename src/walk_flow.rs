@@ -870,11 +870,20 @@ impl Kernel {
     #[inline(always)]
     pub(crate) unsafe fn same_inputs(x: u64, y: u64) -> bool {
         let (a, b) = (x as u32, y as u32);
-        if a != b {
-            return false;
-        }
         if a == 0 || b == 0 {
             return false;
+        }
+        if a != b {
+            // The shape table contains exact words, not hashes. Only
+            // permanent file nodes are eligible. A zero word is unknown.
+            // Compare each loose variable by its rank below, as in f_shape.
+            if (a | b) >= E0 {
+                return false;
+            }
+            let key = *entry_of(shape::SH, a);
+            if key == 0 || key != *entry_of(shape::SH, b) {
+                return false;
+            }
         }
         let (p, q) = (nd(a), nd(b));
         let flags = p.flags | q.flags;

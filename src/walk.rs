@@ -1656,7 +1656,7 @@ impl Kernel {
         }
         // Compare exact slot identities (including each slot's environment)
         // and level substitutions before doing any work on a cache key.
-        if !cfg!(flow_attack) && unsafe { Self::same_inputs(x, y) } && !self.ex.watch {
+        if !self.ex.watch && !cfg!(flow_attack) && unsafe { Self::same_inputs(x, y) } {
             self.audit_eq("same closure inputs", word_cl(x), word_cl(y));
             if !asks!(self) {
                 return Ok(());
