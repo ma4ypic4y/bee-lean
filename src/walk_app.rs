@@ -1879,8 +1879,8 @@ const _: () = {
     // the kinds of programs in the order of the table of places, of segments
     assert!(ID == 1 && VAR == 2 && ONE == 3 && GEN == 4 && CON == 5 && SRT == 6 && LEV == 7 && STOP == 8);
     assert!(S_FULL == 0 && S_REST == 1 && S_VAR == 2 && S_BIND == 3);
-    // A variable of a file's node below an accepted root is at most RANGE_MAX - 2: a full range ends the run (heap.rs).
+    // A bound variable reached by this walk is below the checked context depth.
     // By how much it moves is i + 1 for a variable i of the context, at most DEPTH. The sum is a place of `BV`, whose
     // words nobody has put an argument in are 0, no node
-    assert!(crate::heap::RANGE_MAX as usize - 2 + crate::clo::DEPTH < BVS && BVS * 4 + 32768 < 1 << 31);
+    assert!(2 * crate::clo::DEPTH - 1 < BVS && BVS * 4 + 32768 < 1 << 31);
 };

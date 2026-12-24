@@ -31,6 +31,13 @@ trained on two exports made with lean4export from Lean 4.38.0-rc1 itself, of the
 only declarations whose name no test file of the arena declares: at most 19,214 of 223,497 in `Lean` and 7,807 of
 139,001 in Lake. A compiler that cannot use it builds without it.
 
+## Deep binder checks
+
+Run `python3 tests/deep_binders.py` after building to exercise the 16-bit range
+boundary. The test generates both well-typed and ill-typed terms and checks the
+exact exit codes. The checker now rejects the invalid `bugs/bvar-index-overflow`
+export with exit 1. The measurements below describe the original 1.1.0 release.
+
 ## Results
 
 Our counts, **not the arena's**. The arena shows time as instructions divided by 6,000,000,000 a second.
@@ -161,7 +168,7 @@ All that is counted here was run on these sources.
   program declines. Each table has a page behind it that nobody may touch, so a step past an end stops the program.
 - **It declines a file** that has unsafe or partial declarations, another format than 3.1.0 or 3.2.0, a number that Lean
   refuses to compute (a result of more than 2^24 words, which is 128 MB, or an exponent or a shift of 2^32 and more), or
-  that fills a table: 65,535 binders inside each other, 2^26 names, JSON nested more than 4,096 deep, more than 3 GB of
+  that fills a table: 131,072 nested context entries, 2^26 names, JSON nested more than 4,096 deep, more than 3 GB of
   stack, or a basic operation of its own computed with long numbers until after 1 GB of them.
 - **Files that Lean accepts and this program does not**, as far as we know:
   - Declined, and Lean's exporter writes such a file when the source says so: an `Eq` declared otherwise than in Lean's

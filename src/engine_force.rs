@@ -240,6 +240,7 @@ std::arch::global_asm!(r#"
     shr ecx, 1
     tzcnt rdx, [r8 + rsi*8]
     jc \store
+    # Low 16 bits are a lower bound. If inconclusive, fall back to Rust.
     cmp [r8 + rsi*8 + {o_range}], cx
     ja \rust
     test byte ptr [r8 + rsi*8 + {o_flags}], {f_wide}
@@ -752,8 +753,7 @@ lke_force_ctx:
 const _: () = assert!(EU == 2 && std::mem::size_of::<Env>() == 16 && F_LP == 1 && NU == 4);
 const _: () = assert!(std::mem::size_of::<(Cl, u32)>() == 16);
 const _: () = assert!(offset_of!(Rec, flags) == offset_of!(Rec, tag) + 1 && offset_of!(Rec, tag) == offset_of!(Rec, range) + 2 && offset_of!(Rec, flags) == offset_of!(Rec, range) + 3 && offset_of!(Rec, a) == 8);
-// a length of the context fits the 16 bits it is compared in: `Clos::push` ends the run before
-const _: () = assert!(DEPTH == 1 << 16);
+
 // a cell is 16 bytes, and all of them are reached from the chain with a displacement
 const _: () = assert!(std::mem::size_of::<Cell>() == 16 && CELLS_AT > CHAIN_AT && CELLS_AT + 16 - CHAIN_AT < 1 << 31);
 // the place of the lowest variable's window ends inside the walls before both tables

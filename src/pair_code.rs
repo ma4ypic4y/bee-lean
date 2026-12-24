@@ -163,7 +163,7 @@ static mut SUCC_M: Al<[SuccPlace; SUCCP]> = Al([SuccPlace { l: 0, su: 0 }; SUCCP
 /// reads it by its address.
 pub static mut BEGUN: u32 = 0;
 /// The file's node for variable i; 0: there is none yet.
-pub const BVS: usize = 1 << 17;
+pub const BVS: usize = 1 << 18;
 pub static mut BV: Al<[u32; BVS]> = Al([0; BVS]);
 
 /// The head of a general program. Its layers lie in front of it, 8 bytes each, the last one next to it. Behind it: `S`, `K`, `C`, `O` blocks, level operations, level blocks, lifted terms.

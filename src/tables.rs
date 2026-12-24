@@ -9,7 +9,7 @@
 //! `len` is what a right run may read, not only what it may use: a table by node id that is read before anybody has looked
 //! whether the word is an id (`by_id`) is there for all 32 bits; the rest reads as zero.
 use crate::clo::*;
-use crate::facts::{CLASS_AT, PIB_AT};
+use crate::facts::CLASS_AT;
 use crate::heap::*;
 use crate::info::NAMES_MAX;
 use crate::pair::{BELOW, WIN_AT, WIN_BYTES};
@@ -53,7 +53,6 @@ pub const TABLES: &[Table] = &[
     t("cells", CELLS_AT, CELLS_MAX * 16),
     t("kids", KIDS_AT, CELLS_MAX * 4),
     t("twins", TWINS_AT, CELLS_MAX * 4),
-    t("pib", PIB_AT, by_id::<u32>(E0 as usize)),
     t("class", CLASS_AT, 2 << 32),
     t("stack", STACK_AT, STACK_BYTES),
     t("side", engine_loop::IMT - 3 * PAGE, 3 * PAGE + engine_loop::IMT_BYTES),

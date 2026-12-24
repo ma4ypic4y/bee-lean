@@ -391,7 +391,7 @@ impl Kernel {
         }
         let i = r.mask.trailing_zeros();
         #[cfg(audit)]
-        if top.0 != self.cl.chain.top() || r.range as usize > self.cl.chain.len() || i >= r.range as u32 {
+        if top.0 != self.cl.chain.top() || r.extent() as usize > self.cl.chain.len() || i >= r.extent() {
             limit("AUDIT: a variable outside the context")
         }
         #[cfg(audit)]
@@ -405,7 +405,7 @@ impl Kernel {
         // with a full range (heap.rs), so ranges are exact there, the root's is 0, and each binder on the way down
         // takes one off and has pushed its cell. The word in front of the first cell is NO_CELL, no stamp, all the same
         #[cfg(audit)]
-        for i in [0, i, r.range as u32 - 1] {
+        for i in [0, i, r.extent() - 1] {
             if unsafe { *top.0.add(i as usize) } != self.cl.chain.var(i) {
                 limit("AUDIT: the chain and the chain the other way round differ")
             }
@@ -500,7 +500,7 @@ impl Kernel {
     #[inline]
     fn low_from(&self, n: u32, d: u32) -> u32 {
         let r = nd(n);
-        if r.range as u32 <= d {
+        if r.bound_by(d) {
             return NONE32;
         }
         if d < MASK_BITS {
@@ -577,7 +577,7 @@ impl Kernel {
     #[cfg(audit)]
     fn low_all(&self, n: u32, d: u32) -> u32 {
         let r = nd(n);
-        if r.range as u32 <= d {
+        if r.bound_by(d) {
             return NONE32;
         }
         if r.flags & F_WIDE == 0 {
@@ -636,7 +636,14 @@ impl Kernel {
         let mut m = r.mask >> r.mask.trailing_zeros();
         // cells by their byte offset: 16 bytes each
         let (mut x, mut y) = ((old as usize) << 4, (new as usize) << 4);
+        // Long dependent let chains can otherwise make every moved stamp
+        // scan the entire context. A miss just rechecks the node.
+        let mut budget = 32;
         loop {
+            if budget == 0 {
+                return false;
+            }
+            budget -= 1;
             if m & 1 == 0 {
                 // between two variables that matter nothing is compared but the cells
                 let mut k = m.trailing_zeros();

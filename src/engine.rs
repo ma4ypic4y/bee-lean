@@ -503,7 +503,7 @@ impl Kernel {
         }
         let e = *env(x.e);
         // nothing behind the range is read
-        let places = (x.k + e.len).min(r.range as u32);
+        let places = (x.k + e.len).min(r.extent());
         self.en.write -= 1 + places as i64 / 16;
         if self.en.write < 0 {
             self.en.over = true;
@@ -876,7 +876,7 @@ impl Kernel {
                 continue;
             }
             let wide = r.range as u32 > crate::heap::MASK_BITS;
-            for i in x.k..(x.k + env(x.e).len).min(r.range as u32) {
+            for i in x.k..(x.k + env(x.e).len).min(r.extent()) {
                 if wide || r.mask >> i & 1 != 0 {
                     let [n, e] = entry(x.e, i - x.k);
                     todo.push(Cl { n, e, k: 0 })
@@ -1016,7 +1016,7 @@ impl Kernel {
         let mut vs = vec![0; v.len as usize];
         for i in 0..v.len {
             let used =
-                i < r.range as u32 && (r.flags & F_WIDE != 0 || i < crate::heap::MASK_BITS && r.mask >> i & 1 != 0);
+                i < r.extent() && (r.flags & F_WIDE != 0 || i < crate::heap::MASK_BITS && r.mask >> i & 1 != 0);
             vs[(v.len - 1 - i) as usize] = if used {
                 let [n, e] = entry(x.e, i);
                 self.plain_force(Cl { n, e, k: 0 }, memo)?

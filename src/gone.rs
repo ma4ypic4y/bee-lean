@@ -39,7 +39,7 @@ pub fn from_tables(k: &Kernel) {
             // numbers of searches, none of which is given out again
             "seen" => {}
             // by node of the file or by cell: flags, sets, places; numbers of nodes of the file
-            "stamps" | "lpsets" | "ftab" | "pib" | "class" | "kids" | "twins" => {}
+            "stamps" | "lpsets" | "ftab" | "class" | "kids" | "twins" => {}
             // words made from nodes of the file; those of the judge go in `shape::judge::forget`
             "shapes" | "shape-keys" => {}
             // addresses in the program, written once
