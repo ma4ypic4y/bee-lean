@@ -123,7 +123,6 @@ unsafe fn open_front() {
         (addr_of_mut!(CACHE) as *mut u8).add(at).cast::<u64>().write_unaligned(LKE_PAIR_WAYS[way])
     };
     to(0, 4);
-    to(0xffff_ffcfu32 as i32, 5);
     to(0xffff_ff9fu32 as i32, 6);
     to(0xffff_ffdfu32 as i32, 6);
     to(0xffff_ffafu32 as i32, 7);

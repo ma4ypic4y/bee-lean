@@ -16,8 +16,8 @@ use crate::level::LNode;
 pub const PLAIN_BITS: u32 = if cfg!(tiny) { 2 } else { 31 };
 /// Slots of the memo from a plain word to its interned set: a power of two.
 const PLAIN_MEMO: usize = 1 << 14;
-/// Index by byte-swapped pattern so the few common line prefixes share pages.
-/// This permutation preserves every bit of the dispatch key.
+/// Index by the full 32-bit VPMOVMSKB result, in native bit order.
+/// The class selects a tentative handler. All input bytes are still checked.
 pub const CLASS: *mut u16 = CLASS_AT as *mut u16;
 pub const CLASS_AT: usize = 0x3008_0000_0000;
 

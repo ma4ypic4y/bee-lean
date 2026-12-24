@@ -42,6 +42,9 @@
 //!     found by its two parts is the application, no tag is looked at. The file's table and the one of the other nodes
 //!     hold all kinds: there the tag is compared (rule 13). Two parts of the file: the file's table first, so the node has
 //!     the id everybody else finds (rule 4); then the engine's. State 0 knows that the function is no node of the file.
+//!     Immediately after insertion the function is fresh. No application can refer to it yet. The fresh
+//!     continuation may only look up existing arguments. Any miss requiring more work goes back to state 0
+//!     before joining the argument. Each new pair still goes into the first empty slot of the usual probe.
 //!  8. A new application, a new binder has the record `facts` gives it; the audit and the shadow build compare them all.
 //!     A body with more variables than the mask tells apart, a full table and the narrow build go to Rust.
 //!  9. The stack has room: asked at each question that is not in the memo (`V_ROOM`), and each function of Rust asks. In
@@ -115,7 +118,11 @@ pub const WIDE_END: usize = WIDE + (WSLOT << WB);
 /// kind (plain, levels, context) and one of five states (`STATES`).
 pub const DISP: usize = behind(WIDE_END, 1 << 24);
 pub const DISP_BYTES: usize = 8 << 16;
-const STATES: usize = 15;
+// State 15 continues a fresh application in the loop with levels.
+// The other two loops dispatch fresh applications by tag alone.
+const STATES: usize = 16;
+const FRESH: usize = SIDE + 32 * 8;
+const _: () = assert!(FRESH <= 3 * PAGE);
 const LNMASK: usize = ((1 << LNB) - 1) * 2;
 #[repr(C, align(32))]
 pub(crate) struct Side {
@@ -200,6 +207,9 @@ pub(crate) fn loop_setup(cm: *mut [u32; 4]) {
             asking: 0,
             asked: 0,
         };
+        std::ptr::copy_nonoverlapping(
+            lke_doors.as_ptr().add(STATES * 32), (IMT - FRESH) as *mut u64, 32,
+        );
         let to = DISP as *mut u64;
         for flags in 0..256 {
             for s in 0..STATES {
@@ -262,7 +272,7 @@ extern "C" {
     fn lke_val_plain(k: *mut Kernel, n: u64, p: *const u32, x: u64, d: u64) -> u32;
     fn lke_val_levels(k: *mut Kernel, n: u64, p: *const u32, x: u64, d: u64) -> u32;
     fn lke_val_context(k: *mut Kernel, n: u64, p: *const u32, x: u64, d: u64) -> u32;
-    static lke_doors: [u64; STATES * 32];
+    static lke_doors: [u64; STATES * 32 + 32];
 }
 #[repr(C)]
 struct Spine {
@@ -671,7 +681,7 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
 # The packed pair is needed on both paths. A single mask tests
 # both engine bits. State zero already knows the function is not a file node.
 .macro V_JOIN m st
-.if \st
+.if \st == 1
     test [r14 + {s_engine_bits}], rbx
     jz .Lfile_\m
 .endif
@@ -876,7 +886,11 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
     jnz .Largmiss\@
     mov ebx, [r14 + rsi + 40]
 .endif
+.if \st == 2
+    jmp .Lstay_\m\()_2
+.else
     V_JOIN1 \m \st
+.endif
 .Largmiss\@:
     # Restore the original frame layout before a call or depth check.
     push rax
@@ -1024,6 +1038,29 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
     V_LOAD
     mov eax, eax
     ret
+.endm
+# ymm3 is the masked function, ymm2 the masked argument, rbx the complete key.
+# Only the tag differs when the function is the preceding fresh application:
+# OR with APP sets it either way. The sum contributes only nargs and work.
+.macro V_COMMIT m
+    vpor ymm2, ymm2, [r14 + {s_one}]
+    vpor ymm1, ymm3, ymm2
+    vpmaxuw ymm4, ymm3, ymm2
+    vpaddusb ymm5, ymm3, ymm2
+    vpblendw ymm3, ymm1, ymm4, 0x30
+    vpblendw ymm3, ymm3, ymm5, 0x80
+    vmovdqa [r8 + r10*8], ymm3
+    mov [r8 + r10*8 + 8], rbx
+    mov eax, r10d
+    add r10d, {nu}
+    pop rbx
+.if \m == 1
+    movzx ecx, word ptr [r8 + rbx*8 + {o_tag}]
+    jmp qword ptr [r14 + rcx*8 + {disp} + 128 * 15]
+.else
+    movzx ecx, byte ptr [r8 + rbx*8 + {o_tag}]
+    jmp qword ptr [r14 + rcx*8 - {fresh} + 64 * \m]
+.endif
 .endm
 .macro V_KIND m name other beta redex
 # ================ entries
@@ -1247,6 +1284,16 @@ lke_enter_\name:
 # ================ and the arguments, the last one down first
     V_ARG \m 0
     V_ARG \m 1
+    V_ARGK \m 2 app
+    V_ARGK \m 2 oth
+.if \m == 1
+.Lleaf_2:
+    V_LEAF ebx 1f
+    jmp .Lstay_1_2
+1:  push rax
+    call .Lleaf_new
+    V_JOIN2 1 0
+.endif
 .Lcoll_\m:
     test eax, eax
     je .Lnew_\m
@@ -1266,19 +1313,35 @@ lke_enter_\name:
     mov eax, ebx
     mov rcx, rbx
     shr rcx, 32
-    vpand ymm1, ymm6, [r8 + rax*8]
+    vpand ymm3, ymm6, [r8 + rax*8]
     vpand ymm2, ymm7, [r8 + rcx*8]
-    vpor ymm2, ymm2, [r14 + {s_one}]
-    vpor ymm3, ymm1, ymm2
-    vpmaxuw ymm4, ymm1, ymm2
-    vpaddusb ymm5, ymm1, ymm2
-    vpblendw ymm3, ymm3, ymm4, 0x30
-    vpblendw ymm3, ymm3, ymm5, 0x80
-    vmovdqa [r8 + r10*8], ymm3
-    mov [r8 + r10*8 + 8], rbx
-    mov eax, r10d
-    add r10d, {nu}
-    V_NEXT \m 0
+    V_COMMIT \m
+.else
+    jmp .Lgrow_\m
+.endif
+    # rax and ymm3 still name the APP just inserted. No allocation
+    # happened in V_VAR or a successful memo probe. Reuse its facts,
+    # and search for the first empty slot without loading occupied nodes.
+    .p2align 4
+.Lvar_\m\()_2:
+    V_VAR ebx
+.Lstay_\m\()_2:
+.if {makes}
+    vpand ymm2, ymm7, [r8 + rbx*8]
+    shl rbx, 32
+    or rbx, rax
+    mulx rcx, rcx, rbx
+1:  and ecx, r11d
+    cmp dword ptr [rdi + rcx*4], 0
+    jne 2f
+    cmp r10d, [r14 + {s_efull}]
+    jae .Lgrow_\m
+    mov [rdi + rcx*4], r10d
+    V_COMMIT \m
+2:  inc ecx
+    jmp 1b
+.else
+    jmp .Lstay_\m\()_0
 .endif
 .Lgrow_\m:
     mov rsi, rbx
@@ -1551,12 +1614,17 @@ lke_doors:
     V_DOORS 0
     V_DOORS 1
     V_DOORS 2
+    V_ROWS .Lend .Lvar_1_2 .Lstay_1_2 .Lapp_1_2 .Loth_1_2 .Loth_1_2 .Lstay_1_2
+    V_ROWS .Lnobody .Lnobody .Lleaf_2 .Lapp_lp_2 .Loth_lp_2 .Loth_lp_2 .Lstay_1_2
+    V_ROWS .Lend .Lvar_0_2 .Lstay_0_2 .Lapp_0_2 .Loth_0_2 .Loth_0_2 .Lstay_0_2
+    V_ROWS .Lend .Lvar_2_2 .Lstay_2_2 .Lapp_2_2 .Loth_2_2 .Loth_2_2 .Lstay_2_2
     .popsection
 "#,
     nodes = const BASE, imt = const IMT, atab_at = const ATAB_AT, etab_at = const ETAB_AT, ftab_at = const FTAB_AT, nu = const NU, masks = const MASKS, nct = const (NCT - IMT), mul = const APP_MUL as i64,
     wide = const (WIDE - IMT), wend = const (WIDE_END - IMT), wslot = const WSLOT, disp = const (DISP - IMT), imask = const IMASK, lnmask = const LNMASK, cmask = const ((1u32 << CMB) - 1) << 4,
     neng = const offset_of!(Kernel, ex.neng), oleft = const offset_of!(Kernel, ex.oleft), mask_bits = const MASK_BITS, makes = const !cfg!(narrow) as u32,
     o_range = const offset_of!(Rec, range), o_tag = const offset_of!(Rec, tag), o_head = const offset_of!(Rec, head), o_work = const offset_of!(Rec, work), f_lp = const F_LP,
+    fresh = const FRESH,
     s_engine_bits = const so(offset_of!(Side, engine_bits)),
     s_mult = const so(offset_of!(Side, mult)), s_hash = const so(offset_of!(Side, hash)), s_left = const so(offset_of!(Side, left)), s_more = const so(offset_of!(Side, more)), chain = const CHAIN, s_keep = const so(offset_of!(Side, keep)), s_selx = const so(offset_of!(Side, selx)), s_one = const so(offset_of!(Side, one)), s_under = const so(offset_of!(Side, under)),
     s_end = const so(offset_of!(Side, end)), s_eng = const so(offset_of!(Side, eng)), s_fmask = const so(offset_of!(Side, fmask)), s_amask = const so(offset_of!(Side, amask)), s_omask = const so(offset_of!(Side, omask)), s_efull = const so(offset_of!(Side, efull)),

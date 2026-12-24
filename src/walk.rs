@@ -1654,6 +1654,14 @@ impl Kernel {
             walk_both::trace_cl(cl(x as u32, (x >> 32) as u32));
             walk_both::trace_cl(cl(y as u32, (y >> 32) as u32))
         }
+        // Compare exact slot identities (including each slot's environment)
+        // and level substitutions before doing any work on a cache key.
+        if !cfg!(flow_attack) && unsafe { Self::same_inputs(x, y) } && !self.ex.watch {
+            self.audit_eq("same closure inputs", word_cl(x), word_cl(y));
+            if !asks!(self) {
+                return Ok(());
+            }
+        }
         // The key lies at a fixed address (`walk_ask::KEY`): `equal_slow` is not entered again between the question and
         // `keep`. It is called by `equal` and by the visit's machine code alone, and what runs in between (`walk_eq`,
         // `conv` and below) calls of the walk only `type_of`, `level_of` and what these need, none of which compares.
@@ -1694,7 +1702,12 @@ impl Kernel {
         #[cfg(any(audit, ask_both))]
         let asked = key.words();
         let (x, y) = (word_cl(x), word_cl(y));
-        let m = self.mark();
+        const _: () = {
+            assert!(std::mem::offset_of!(Clos, stop) == 0);
+            assert!(std::mem::offset_of!(Clos, etop) == 4);
+        };
+        // Same cursor pair as mark/release, saved as a single word.
+        let m = unsafe { std::ptr::addr_of!(self.cl).cast::<u64>().read_unaligned() };
         tick(4);
         let yes = self.walk_eq(x, y);
         walk_eq::pairs(yes);
@@ -1707,18 +1720,18 @@ impl Kernel {
             #[cfg(any(audit, ask_both))]
             unsafe { walk_ask::unchanged(&asked) }
             unsafe { keep(at) }
-            self.release(m);
+            unsafe { std::ptr::addr_of_mut!(self.cl).cast::<u64>().write_unaligned(m) };
             if self.ex.watch {
                 self.look_at(x, y)
             }
             return Ok(());
         }
-        self.release(m);
+        unsafe { std::ptr::addr_of_mut!(self.cl).cast::<u64>().write_unaligned(m) };
         #[cfg(walkonly)]
         return if walk_eq::count_only() { Ok(()) } else { no(MISMATCH) };
         #[allow(unreachable_code)]
         let r = self.conv(x, y);
-        self.release(m);
+        unsafe { std::ptr::addr_of_mut!(self.cl).cast::<u64>().write_unaligned(m) };
         if !r? {
             return no(MISMATCH);
         }

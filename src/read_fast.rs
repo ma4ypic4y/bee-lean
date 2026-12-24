@@ -139,6 +139,15 @@ const fn joined(first: bool) -> [u8; 32] {
     k[31] = 255;
     k
 }
+// LKE_APP packs this mask to zero words independently of validation.
+const _: () = {
+    let m = joined(false);
+    let mut i = 0;
+    while i < 32 {
+        assert!(i32::from_le_bytes([m[i], m[i + 1], m[i + 2], m[i + 3]]) <= 0);
+        i += 4;
+    }
+};
 const fn record(tag: u8, nargs: u8) -> [u8; 32] {
     put([0; 32], 28, &[tag, 0, nargs, 0])
 }
@@ -871,7 +880,6 @@ std::arch::global_asm!(
     ".macro LKE_NEXT table",
     "  vpaddb ymm0, ymm10, [rdi]", // the pattern of the next window
     "  vpmovmskb edx, ymm0",
-    "  bswap edx",
     "  movzx edx, word ptr [r14 + rdx*2]",
     "  jmp qword ptr [\\table + rdx*8]",
     ".endm",
@@ -903,7 +911,6 @@ std::arch::global_asm!(
     ".macro LKE_LOOK",
     "  vpaddb ymm0, ymm10, [rdi]",
     "  vpmovmskb r13d, ymm0",
-    "  bswap r13d",
     "  movzx r13d, word ptr [r14 + r13*2]",
     ".endm",
     ".macro LKE_DONE state",
@@ -937,10 +944,8 @@ std::arch::global_asm!(
     "  mov eax, ecx",
     "  jmp 7f",
     "6:",
-    "  mov rdx, rax",
-    "  shl rdx, 32",
-    "  or rdx, rcx", // the key: first << 32 | second
-    "  xor eax, eax",
+    "  shl rax, 32", // first word in the top half, zero CRC32 seed in eax
+    "  lea rdx, [rax + rcx]", // ecx was loaded by a 32-bit mov
     "  crc32 rax, rdx",
     "  and eax, {UNIONS} - 1",
     "  shl eax, 4",
@@ -1036,7 +1041,6 @@ std::arch::global_asm!(
     "  vpor ymm14, ymm14, ymm1",
     "  vpaddb ymm0, ymm10, [rsi]", // the pattern from the body on
     "  vpmovmskb edx, ymm0",
-    "  bswap edx",
     "  movzx edx, word ptr [r14 + rdx*2]",
     "  jmp qword ptr [.Llke_\\tag\\()_t + rdx*8]",
     ".endm",
@@ -1120,20 +1124,22 @@ std::arch::global_asm!(
     "  vpor ymm14, ymm14, ymm0",
     "  vpblendd ymm2, ymm10, [rdi + \\la + 6 + \\lf - 8], 0x03", // fn's last 8 digits into dwords 0, 1; the rest from UP
     "  vpblendd ymm2, ymm2, [rdi + \\la - 16], 0x0C", // arg's last 8 digits into dwords 2, 3
+    ".if (\\la == 9) || (\\lf == 9)",
+    "  vmovdqu xmm1, [rdi]",
+    ".endif",
+    "  lea rdi, [rdi + r10 + \\la + \\lf + 29]",
+    "  LKE_LOOK",
     "  vpsubusb ymm2, ymm2, [{ENDS} + 32*\\i]",
     "  vpmaddubsw ymm2, ymm2, [{K} + 224]",
     "  vpmaddwd ymm2, ymm2, [{K} + 256]",
-    "  vpackusdw ymm2, ymm14, ymm2", // zeros in dwords 0, 1, 4, 5; ids in 2, 3; APP | 1 << 16 in 7
+    "  vpackusdw ymm2, ymm8, ymm2", // zeros in dwords 0, 1, 4, 5; ids in 2, 3; APP | 1 << 16 in 7
     "  vpmaddwd ymm2, ymm2, [{K} + 288]",
     ".if (\\la == 9) || (\\lf == 9)",
-    "  vmovdqu xmm1, [rdi]",
     "  vpshufb xmm1, xmm1, [{LEADS} + 16*\\i]",
     "  vpsubusb xmm1, xmm1, [{K} + 96]",
     "  vpmulld xmm1, xmm1, [{K} + 112]",
     "  vpaddd ymm2, ymm2, ymm1",
     ".endif",
-    "  lea rdi, [rdi + r10 + \\la + \\lf + 29]",
-    "  LKE_LOOK",
     "  vpextrd esi, xmm2, 2",
     "  vpextrd ecx, xmm2, 3",
     "  vpand ymm3, ymm9, [r11 + rsi*8]", // the two records
@@ -1833,7 +1839,7 @@ fn fill(li: usize) {
         (m >> skip) as u32
     }
     let nines = |n: usize| (0u64, n);
-    let set = |m: u32, class: u16| unsafe { *CLASS.add(m.swap_bytes() as usize) = class };
+    let set = |m: u32, class: u16| unsafe { *CLASS.add(m as usize) = class };
     let mut next: Vec<(u64, usize)> = [
         "{\"app\":{\"arg\":9999",
         "{\"forallE\":{\"binderInfo\"",
@@ -2047,7 +2053,7 @@ impl Kernel {
             chain = why >= CHAIN;
             if why == AGAIN {
                 let x = _mm256_movemask_epi8(_mm256_add_epi8(load(s.q), s.up)) as u32;
-                why = *CLASS.add(x.swap_bytes() as usize) as u32;
+                why = *CLASS.add(x as usize) as u32;
             }
             match why % CHAIN {
                 MISS => {

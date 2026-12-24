@@ -264,6 +264,25 @@ impl Kernel {
             // on either side there is nothing to build, and two binders have to be walked here, for `e_conv` would send
             // them back.
             if x.e | y.e != 0 && wx.max(wy) >= BUILD {
+                // Both sides are normalized, with no local binder. A shared
+                // node reads only its loose variables and level parameters.
+                // Compare exact (node, environment) pairs before building.
+                if x.n == y.n {
+                    let r = nd(x.n);
+                    if r.flags & F_WIDE == 0 && (r.flags & F_LP == 0 || els(x.e) == els(y.e)) {
+                        let mut m = r.mask;
+                        while m != 0 {
+                            let i = m.trailing_zeros();
+                            if entry(x.e, i) != entry(y.e, i) {
+                                break;
+                            }
+                            m &= m - 1;
+                        }
+                        if m == 0 {
+                            return true;
+                        }
+                    }
+                }
                 return self.cw_build(x, y);
             }
         }

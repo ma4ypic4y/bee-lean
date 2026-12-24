@@ -708,14 +708,16 @@ impl Kernel {
                     if sp + k > this.en.stk.len() {
                         limit("too many arguments")
                     }
-                    // A saturated projection function only reads one argument.
-                    // Keep the remaining outer spine in place and enter the
-                    // ordinary projection reducer with that argument directly.
+                    // (proj p ... s) x y: the first l arguments of a known
+                    // projection only supply the structure. Keep x,y on the
+                    // stack as usual, without pushing and popping p,...,s.
+                    // An unseen head still goes through const_arm and its look.
                     let head = nd(r.head);
                     let project = if head.tag == CONST {
                         let i = inf(head.a);
-                        if i.kind == K_DEF && i.op == 0 && i.seen & S_PROJFN != 0
-                            && k == i.nlam as usize && !(mode == M_CORE && i.height <= floor)
+                        const PROJECTION: u8 = S_LOOK | S_OPEN | S_PROJFN;
+                        if i.kind == K_DEF && i.op == 0 && i.seen & PROJECTION == PROJECTION
+                            && k >= i.nlam as usize && !(mode == M_CORE && i.height <= floor)
                         {
                             Some(i)
                         } else { None }
@@ -728,11 +730,72 @@ impl Kernel {
                         }
                         #[cfg(audit)]
                         {
-                            judge_open(i.value, i.body, k);
+                            judge_open(i.value, i.body, i.nlam as usize);
                             this.e_const_sub(r.head, i, ls);
                         }
                         let b = nd(i.body);
                         let mut app = h;
+                        let l = i.nlam as usize;
+                        // The stack has room for all k arguments. The rightmost
+                        // k-l are precisely those left by const_arm after beta.
+                        // Retain the original environment of each argument:
+                        // the projection's own substitution does not apply to it.
+                        if k > l {
+                            let end = sp + (k - l);
+                            if r.range == 0 && (ls == 0 || r.flags & F_LP == 0) {
+                                for j in sp..end {
+                                    let a = nd(app);
+                                    *this.en.stk.get_unchecked_mut(j) = built(a.b);
+                                    app = a.a;
+                                }
+                            } else {
+                                for j in sp..end {
+                                    let a = nd(app);
+                                    let x = nd(a.b);
+                                    let c = if x.tag == BVAR {
+                                        // Copy even a delayed id verbatim, as in step!.
+                                        if x.a >= len {
+                                            limit("unbound projection argument")
+                                        }
+                                        built(this.en.pool[(off + len - 1 - x.a) as usize])
+                                    } else if x.range == 0 && (ls == 0 || x.flags & F_LP == 0) {
+                                        built(a.b)
+                                    } else {
+                                        Clo { n: a.b, off, len, ls }
+                                    };
+                                    *this.en.stk.get_unchecked_mut(j) = c;
+                                    app = a.a;
+                                }
+                            }
+                            this.en.sp = end;
+                        }
+                        #[cfg(audit)]
+                        {
+                            if b.tag != PROJ || nd(b.c).tag != BVAR || nd(b.c).a as usize >= l
+                                || b.flags & F_WIDE != 0 || nargs(app) != l || nd(app).head != r.head
+                                || this.en.sp != sp + k - l
+                            {
+                                limit("AUDIT: wrong projection prefix")
+                            }
+                            let mut a = h;
+                            for j in sp..this.en.sp {
+                                let v = nd(a);
+                                let arg = nd(v.b);
+                                let c = this.en.stk[j];
+                                let right = if arg.tag == BVAR {
+                                    arg.a < len && c.n == this.en.pool[(off + len - 1 - arg.a) as usize]
+                                        && c.len == 0 && c.ls == 0
+                                } else if arg.range == 0 && (ls == 0 || arg.flags & F_LP == 0) {
+                                    c.n == v.b && c.len == 0 && c.ls == 0
+                                } else {
+                                    (c.n, c.off, c.len, c.ls) == (v.b, off, len, ls)
+                                };
+                                if !right {
+                                    limit("AUDIT: wrong closure after projection")
+                                }
+                                a = v.a;
+                            }
+                        }
                         // Argument 0 in the body is the last one applied.
                         for _ in 0..nd(b.c).a {
                             app = nd(app).a;
@@ -740,7 +803,7 @@ impl Kernel {
                         let arg = nd(app).b;
                         // A saturated constructor keeps its head and arity through
                         // substitution. Project before forcing the other fields.
-                        if sp == s0 && !WISH && mode == M_CORE {
+                        if this.en.sp == s0 && !WISH && mode == M_CORE {
                             if let Some(field) = e_field(arg, b.a, b.b) {
                                 let node = this.e_inst(field, off, len, ls, 0);
                                 return this.e_core(node);

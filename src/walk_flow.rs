@@ -417,6 +417,14 @@ impl Kernel {
             }
             let (kl, t) = ((x.k as u64) << 32 | y.k as u64, now((self.cl.chain.len() as u64) << 32));
             if by_hand() {
+                // Production entry is equal_slow only. Both Kernel::one
+                // and the two equal_c sites have already resolved both sides
+                // through every BVAR, without passing a local binder. Keep
+                // the general lookup for the separate audit entry points.
+                if !cfg!(audit) {
+                    debug_assert!(kl == 0 && nd(x.n).tag != BVAR && nd(y.n).tag != BVAR);
+                    return self.w_first(word(x), word(y), kl, t);
+                }
                 let ((x, k), (y, l)) = (look2(word(x), over(kl), t), look2(word(y), kl as u32, t));
                 return self.w_first(x, y, (k as u64) << 32 | l as u64, t);
             }
@@ -856,6 +864,34 @@ impl Kernel {
         sp!() = sp.add(1);
         true
     }
+    /// Equal closures before constructing an Asked key. Called after both
+    /// lookups. A zero node is a position, not a closed term. The ordinary
+    /// comparison handles all cases of doubt, including conservative masks.
+    #[inline(always)]
+    pub(crate) unsafe fn same_inputs(x: u64, y: u64) -> bool {
+        let (a, b) = (x as u32, y as u32);
+        if a != b {
+            return false;
+        }
+        if a == 0 || b == 0 {
+            return false;
+        }
+        let (p, q) = (nd(a), nd(b));
+        let flags = p.flags | q.flags;
+        if flags & F_WIDE != 0 {
+            return false;
+        }
+        if flags & F_LP != 0 && env(over(x)).ls != env(over(y)).ls {
+            return false;
+        }
+        // Identical terms or one shape: identical loose variables by rank.
+        // Each set bit denotes an in-bounds slot (k = l = 0 here).
+        if p.mask.count_ones() != q.mask.count_ones() {
+            return false;
+        }
+        p.mask == 0 || Self::slot_pairs_eq(p.mask, q.mask, s0(), ends(over(x), 0), ends(over(y), 0))
+    }
+
     /// Two different nodes: the same term, because they have one shape (`shape.rs`), the same level parameters, and
     /// variables that stand for the same things in the same order? False: nothing is known.
     /// The cheap tests are asked first, before any register is saved: a call they end costs no push and no pop. The
