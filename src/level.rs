@@ -1794,7 +1794,10 @@ mod tests {
             let from: Vec<LevelId> = if rng.below(4) == 0 {
                 ps.iter().map(|&p| lv.mk(LNode::Param(p))).collect()
             } else {
-                (0..k).map(|_| gen_level(&mut lv, &mut rng, 3, &names)).collect()
+                // A constant substitution must cover every parameter of
+                // the source. Its values can still use arbitrary names.
+                // Missing names are checked in their own child processes.
+                (0..k).map(|_| gen_level(&mut lv, &mut rng, 3, &ps)).collect()
             };
             twice += (0..n).any(|i| ps[..i].contains(&ps[i])) as u32;
             let (ls, l) = (lv.mk_list(&to), lv.mk_list(&from));
@@ -1909,6 +1912,7 @@ mod tests {
             (vec![U], 1, vec![M(U, V)]),
             (vec![U], 1, vec![M(V, U)]),
             (vec![U, U], 2, vec![P(V)]),
+            (vec![W, 4, W], 3, vec![P(W), P(5)]),
             (vec![U, V], 1, vec![P(V)]),
             (vec![U, V], 1, vec![P(U), P(V)]), // the names themselves, each once and in order
             (vec![U, V], 1, vec![S(V), P(U)]),
