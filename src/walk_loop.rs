@@ -18,7 +18,8 @@
 //!
 //! Registers: r8 nodes (the record of node n at r8 + 8 n), r11 slots (the environments lie behind), rdi constants, r14 the
 //! first free item, r15 arguments left; rbx, rbp what is left of the two spines; r9, r10 the slot of variable 0 of x and
-//! y, their local binders counted in; ymm3 the pair in work with its counters, xmm1 the counters and the round; ymm-registers 0, 2, 4, rax,
+//! y, their local binders counted in (without binders: one-based indices instead of pointers);
+//! ymm3 the pair in work with its counters, xmm1 the counters and the round; ymm-registers 0, 2, 4, rax,
 //! rcx, rdx, rsi, r12, r13 free. In the loop with binders xmm5 holds what xmm1 holds in the other, and xmm1 is made anew
 //! for each pair: a side that was a variable has passed no binder.
 use super::*;
@@ -50,10 +51,6 @@ const HEADS: usize = 1 << HEADS_BITS;
 #[repr(C, align(16))]
 struct Heads([[u64; 2]; HEADS]);
 static mut LKE_W_HEADS: Heads = Heads([[0, 0]; HEADS]);
-/// Its address for the machine code, in one load.
-struct HeadsAt(*const u64);
-unsafe impl Sync for HeadsAt {}
-static LKE_W_HEADS_AT: HeadsAt = HeadsAt(&raw const LKE_W_HEADS as *const u64);
 /// The gather mask of the key: lanes 1 and 3 (the two environments' level substitutions), the others masked off.
 #[repr(C, align(16))]
 struct HeadsMask([u32; 4]);
@@ -528,7 +525,7 @@ std::arch::global_asm!(r"
     vpinsrq xmm0, xmm0, rax, \qimm
     jmp \plain
 .endm
-.macro LKE_W_PAIR gen root next binder begun=0
+.macro LKE_W_PAIR gen root next binder begun=0 more=0
 .if \begun == 0
     inc dword ptr [rip + {walk} + {pairs}]
 .if {trace}
@@ -599,8 +596,16 @@ std::arch::global_asm!(r"
     cmp dword ptr [r8 + rdx*8 + {o_tag}], {kw} << 24
     jae .Lkept\@
 .Lpush\@:
+.if \gen == 1
     add r14, 48
     jmp \next
+.else
+    # Only from ARGS, no REST. The item was already written in full.
+    dec r15d
+    jz .Lw_popped
+    add r14, 48
+    jmp \more
+.endif
 .endif
 .Llevels\@:
     # one node as both heads: the levels of the two environments, else the lists
@@ -628,11 +633,10 @@ std::arch::global_asm!(r"
     imul rdx, [rip + {mult}]
     shr rdx, 64 - {head_bits}
     shl edx, 4
-    add rdx, [rip + {heads_at}]
-    vpxor xmm4, xmm2, [rdx]
+    vpxor xmm4, xmm2, [rdx + {heads}]
     vptest xmm4, xmm4
     jz .Llists_yes\@
-    # a miss: today's way, the two lists by the memo of sub_list; the slot waits in xmm4 for the write
+    # a miss: today's way, the two lists by the memo of sub_list; the slot offset waits in xmm4 for the write
     vmovq xmm4, rdx
     mov esi, [r8 + r12*8 + {o_b}]
     mov eax, [r8 + r13*8 + {o_b}]
@@ -645,7 +649,7 @@ std::arch::global_asm!(r"
     or r13d, r12d
     js .Llists_yes\@
     vmovq rdx, xmm4
-    vmovdqu [rdx], xmm2
+    vmovdqu [rdx + {heads}], xmm2
 .Llists_yes\@:
     vpextrd edx, xmm0, 2
     mov eax, [r8 + rcx*8 + {o_tag}]
@@ -756,8 +760,7 @@ std::arch::global_asm!(r"
     imul rdx, [rip + {mult}]
     shr rdx, 64 - {head_bits}
     shl edx, 4
-    add rdx, [rip + {heads_at}]
-    vpxor xmm4, xmm2, [rdx]
+    vpxor xmm4, xmm2, [rdx + {heads}]
     vptest xmm4, xmm4
     jz \next
     vmovq xmm4, rdx
@@ -770,7 +773,7 @@ std::arch::global_asm!(r"
     or r13d, r12d
     js \next
     vmovq rdx, xmm4
-    vmovdqu [rdx], xmm2
+    vmovdqu [rdx + {heads}], xmm2
     jmp \next
 .Lcell\@:
     # position eax of the context (x or y) against the node edx, the engine's own for a variable: is it this variable's?
@@ -1008,8 +1011,8 @@ std::arch::global_asm!(r"
 .endm
 # variable \r of a side: its slot. \zero the slot of variable 0, \count where the side's own binders are counted
 .macro LKE_W_VAR gen r r32 zero count
-    mov \r32, [r8 + \r*8 + {o_a}]
 .if \gen
+    mov \r32, [r8 + \r*8 + {o_a}]
     cmp \r32, [rsp + \count]
     jae 6f
     # a binder of the comparison: position (binders open in all) - 1 - i
@@ -1018,10 +1021,16 @@ std::arch::global_asm!(r"
     shl \r, 32
     jmp 5f
 6:
-.endif
     neg \r
     mov \r, [\zero + \r*8]
 5:
+.else
+    # In gen 0 the base is the one-past slot index. An in-scope
+    # variable i has 0 < off+len-i <= SLOTS_MAX. rsi is scratch.
+    mov esi, \zero\()d
+    sub esi, [r8 + \r*8 + {o_a}]
+    mov \r, [r11 + rsi*8 - 8]
+.endif
 .endm
 # variable \r of a side of the pair of binders: its slot. \env the environment, \count the side's counter
 .macro LKE_W_LOOK r r32 env count
@@ -1093,7 +1102,7 @@ std::arch::global_asm!(r"
     vmovdqa xmm1, xmm5
 .endif
 .Lpair\@:
-    LKE_W_PAIR \gen, 0, .Lnext\@, .Lbinder\@
+    LKE_W_PAIR \gen, 0, .Lnext\@, .Lbinder\@, 0, .Lmore\@
 .Lbinder\@:
 .if \gen
     lea rax, [rip + .Lnext\@]
@@ -1125,7 +1134,12 @@ std::arch::global_asm!(r"
     .p2align 4
 .Lnext\@:
     dec r15d
+.if \gen == 1
     jz .Lend\@
+.else
+    jz .Lw_take
+.endif
+.Lmore\@:
     mov ebx, [r8 + rbx*8 + {o_a}]
     mov ebp, [r8 + rbp*8 + {o_a}]
 .if \gen || \masked
@@ -1454,9 +1468,10 @@ lke_w_first:
 .Lw_take:
     cmp r14, [rsp + 48]
     je .Lw_yes
+    sub r14, 48
+.Lw_popped:
     cmp dword ptr [rip + {walk} + {pairs}], {most}
     ja .Lw_no
-    sub r14, 48
     vmovdqu ymm1, [r14 + 16]
     vmovdqu ymm3, [r14]
     mov ebx, [r14]
@@ -1470,8 +1485,6 @@ lke_w_first:
     mov r15, [r14 + 40]
     vptest ymm1, [rip + {others}]
     jnz .Lw_others
-    lea r9, [r11 + r9*8 - 8]
-    lea r10, [r11 + r10*8 - 8]
     vpinsrd xmm1, xmm1, dword ptr [rip + {walk} + {round}], 2
     LKE_W_ARGS 0
 .Lw_others:
@@ -1523,8 +1536,6 @@ lke_w_first:
     vmovq rax, xmm1
     or rax, rsi
     jnz .Lw_first_others
-    lea r9, [r11 + r9*8 - 8]
-    lea r10, [r11 + r10*8 - 8]
     LKE_W_ARGS 0
 .Lw_first_others:
     vmovq rax, xmm1
@@ -1547,8 +1558,6 @@ lke_w_first:
     # Both counters zero and no REST. Preserve the proof mask across
     # nested calls just as in gen 1, but keep the pair in ymm3 and the
     # current counters and round in xmm1 as in gen 0.
-    lea r9, [r11 + r9*8 - 8]
-    lea r10, [r11 + r10*8 - 8]
     mov eax, r15d
     neg eax
     shlx rax, rsi, rax
@@ -1755,7 +1764,7 @@ lke_w_loop:
     many = const ((0xff & !(NARGS_64 as u32 - 1)) << 16), open = const OPEN, work = const WORK, kw = const KW,
     f_shape = sym Kernel::f_shape, shapes = const crate::shape::SH_AT, least = const LEAST,
     trace = const cfg!(any(audit, flow_trace)) as u32, remember = const REMEMBER, memo_last = const MEMO - 1,
-    head_bits = const HEADS_BITS, heads_at = sym LKE_W_HEADS_AT, mask = sym HEADS_MASK,
+    head_bits = const HEADS_BITS, heads = sym LKE_W_HEADS, mask = sym HEADS_MASK,
     o_stop = const offset_of!(Kernel, cl) + offset_of!(Clos, stop), o_etop = const offset_of!(Kernel, cl) + offset_of!(Clos, etop),
     slots_max = const SLOTS_MAX as u32, depth = const DEPTH as u32, envs_max_eu = const ENVS_MAX as u32 * EU,
     mask_bits = const crate::heap::MASK_BITS, nargs_64 = const NARGS_64, o_cell = const offset_of!(Rec, cell),

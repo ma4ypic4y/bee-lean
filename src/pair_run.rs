@@ -59,13 +59,13 @@ mod places {
         pub static lke_pair_terms: [u64; 128];
         pub static lke_pair_levels: [u64; 5];
         pub static lke_pair_small: [u64; 50];
-        pub static lke_pair_ways: [u64; 8];
+        pub static lke_pair_ways: [u64; 9];
     }
 }
 /// Addresses in the machine code: for a program with so many layers (the last one: more); for so many blocks of terms
 /// (`s`, `k`, `c` up to 3, `o` up to 1); for so many blocks of levels (0: level operations, or more blocks); for a small
 /// program; then yes, lifted terms, more blocks of terms, no; and where the front sends a node: no program, reserved,
-/// a binder, plain code.
+/// a binder, plain code. The last address is a success with f and x still in registers.
 pub use places::{
     lke_pair_levels as LKE_PAIR_LEVELS, lke_pair_small as LKE_PAIR_SMALL, lke_pair_terms as LKE_PAIR_TERMS,
     lke_pair_visits as LKE_PAIR_VISITS, lke_pair_ways as LKE_PAIR_WAYS,
@@ -267,7 +267,13 @@ std::arch::global_asm!(
     ".if \\lv",
     "  jnz .Lpb_no",
     ".else",
+    ".if \\f * \\x > 0",
+    "  jz .Lpb_loaded",
+    ".elseif \\f > 0",
+    "  jz .Lpb_need_x",
+    ".else",
     "  jz .Lpb_yes",
+    ".endif",
     "  jmp .Lpb_no",
     ".endif",
     ".endif",
@@ -287,7 +293,7 @@ std::arch::global_asm!(
     "  vpxor ymm3, ymm3, ymm4",
     "  vpxor ymm3, ymm3, ymmword ptr [rdx + 64]",
     "  vptest ymm3, ymm3",
-    "  jz .Lpb_yes",
+    "  jz .Lpb_loaded",
     "  jmp .Lpb_rest",
     ".elseif \\f + \\x == 0", // no such program: it would be always equal
     "  jmp .Lpb_no",
@@ -358,10 +364,13 @@ std::arch::global_asm!(
     "  vmovdqa ymmword ptr [rip + .Lpb_go_to], ymm4",
     ".endm",
     // the next lane of these eight that has something to do, or the next eight
-    ".macro LKE_PB_GO",
+    ".macro LKE_PB_GO first=0",
     "  tzcnt ecx, r14d",
     "  blsr r14d, r14d",
+    // The front just branched to .Lpb_next if the mask was empty.
+    ".if \\first == 0",
     "  jc .Lpb_next",
+    ".endif",
     "  movsxd rax, dword ptr [.Lpb_go_to + rcx]",
     "  lea rbx, [r15 + rcx*8 - 256]",
     "  mov edx, dword ptr [{CACHE} + 128 - 31 + rax + 16]",
@@ -405,10 +414,15 @@ std::arch::global_asm!(
     ".balign 32",
     ".Lpb_no:", // Also used for revisiting an existing block.
     "  and dword ptr [rbp + rbx + 28], ~({F_CLEAN} << 8)",
-    "  jmp .Lpb_go",
-    ".Lpb_yes:",
+    "  LKE_PB_GO",
+    ".Lpb_yes:", // unconditional success dispatched directly from CACHE
     "  mov edi, dword ptr [rbp + rbx + 8]",
+    ".Lpb_need_x:",
     "  mov esi, dword ptr [rbp + rbx + 12]",
+    // LKE_PB_FIRST sets both. None of the visits, term comparisons,
+    // level checks or lifts changes rdi or rsi. Reload the child flags
+    // here, after all preceding lanes have finished.
+    ".Lpb_loaded:",
     "  mov eax, dword ptr [r9 + rdi*8 + 28]",
     "  and eax, dword ptr [r9 + rsi*8 + 28]",
     "  and eax, {F_CLEAN} << 8",
@@ -420,12 +434,12 @@ std::arch::global_asm!(
     "  add r15, 256",
     "  jg .Lpb_tail",
     "  LKE_PB_FRONT 0",
-    "  LKE_PB_GO",
+    "  LKE_PB_GO 1",
     ".Lpb_tail:",
     "  cmp r15d, 256",
     "  jge .Lpb_end",
     "  LKE_PB_FRONT 1",
-    "  LKE_PB_GO",
+    "  LKE_PB_GO 1",
     ".Lpb_binder:", // it is clean only if both parts are; is its type a sort?
     "  mov esi, dword ptr [rbp + rbx + 12]",
     "  test byte ptr [r9 + rsi*8 + 29], {F_CLEAN}",
@@ -586,7 +600,7 @@ std::arch::global_asm!(
     "  add r8, 8",
     "  dec r10d",
     "  jnz 2b",
-    "  jmp .Lpb_yes",
+    "  jmp .Lpb_loaded",
     "4:", // nothing loose: the very node
     "  cmp eax, ecx",
     "  je 3b",
@@ -682,6 +696,7 @@ std::arch::global_asm!(
     "lke_pair_ways:",
     ".quad .Lpb_yes, .Lpb_lifts, .Lpb_terms, .Lpb_no",
     ".quad .Lpb_miss, .Lpb_no, .Lpb_binder, .Lpb_plain",
+    ".quad .Lpb_loaded",
     ".popsection",
     // One vector: negative handler, zero miss, or positive slot encoding.
     ".pushsection .bss.lke_pair_run,\"aw\",@nobits",

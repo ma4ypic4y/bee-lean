@@ -45,6 +45,9 @@
 //!     Immediately after insertion the function is fresh. No application can refer to it yet. The fresh
 //!     continuation may only look up existing arguments. Any miss requiring more work goes back to state 0
 //!     before joining the argument. Each new pair still goes into the first empty slot of the usual probe.
+//!     At a fresh continuation the function id is implicit: r10 - NU. Only a return or a call needs it in
+//!     eax. The packed pair for every join is in rbp, separate from the operand used to read the facts.
+//!     The full pair is still compared, and the file table also checks the tag.
 //!  8. A new application, a new binder has the record `facts` gives it; the audit and the shadow build compare them all.
 //!     A body with more variables than the mask tells apart, a full table and the narrow build go to Rust.
 //!  9. The stack has room: asked at each question that is not in the memo (`V_ROOM`), and each function of Rust asks. In
@@ -669,36 +672,43 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
     pop rbx
     V_GO jmp \m \st
 .endm
-# ---- the application with the parts rbx, not both of the file: in the table?
+# ---- rbp = function | (argument << 32). Neither move destroys the argument.
+# V_JOIN1 keeps the argument in rbx. V_JOIN2 keeps both words, in rbx and
+# rax, probing with esi. On a hit the returned id always goes into eax.
+# Input ids are zero extended. RORX with a count of 32 therefore produces
+# exactly the high half of the packed pair, leaving the operand intact.
 .macro V_PROBE m
-    mulx rcx, rcx, rbx
+    mulx rcx, rcx, rbp
     and ecx, r11d
     mov eax, [rdi + rcx*4]
-    cmp [r8 + rax*8 + 8], rbx
+    cmp [r8 + rax*8 + 8], rbp
     jne .Lcoll_\m
     V_NEXT \m 0
 .endm
-# The packed pair is needed on both paths. A single mask tests
-# both engine bits. State zero already knows the function is not a file node.
-.macro V_JOIN m st
+.macro V_JOIN1 m st
+    rorx rbp, rbx, 32
+    or rbp, rax
 .if \st == 1
-    test [r14 + {s_engine_bits}], rbx
+    test [r14 + {s_engine_bits}], rbp
     jz .Lfile_\m
 .endif
     V_PROBE \m
 .endm
-# rax applied to rbx
-.macro V_JOIN1 m st
-    shl rbx, 32
-    or rbx, rax
-    V_JOIN \m \st
-.endm
-# the function on the stack applied to rax
 .macro V_JOIN2 m st
     pop rbx
-    shl rax, 32
-    or rbx, rax
-    V_JOIN \m \st
+    rorx rbp, rax, 32
+    or rbp, rbx
+.if \st == 1
+    test [r14 + {s_engine_bits}], rbp
+    jz .Lfile_ret_\m
+.endif
+    mulx rcx, rcx, rbp
+    and ecx, r11d
+    mov esi, [rdi + rcx*4]
+    cmp [r8 + rsi*8 + 8], rbp
+    jne .Lcoll_ret_\m
+    mov eax, esi
+    V_NEXT \m 0
 .endm
 # the value of the constant or sort rbx under the level substitution: rsi its key, rcx its place
 .macro V_LEAFAT
@@ -893,6 +903,9 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
 .endif
 .Largmiss\@:
     # Restore the original frame layout before a call or depth check.
+.if \st == 2
+    lea eax, [r10 - {nu}]
+.endif
     push rax
     dec qword ptr [r14 + {s_left}]
     js .Larglost\@
@@ -946,6 +959,9 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
 .if \m != 2
 .Largfar\@:
     # Lfar recomputes the window from rbx and r13.
+.if \st == 2
+    lea eax, [r10 - {nu}]
+.endif
     push rax
 .if \plain
     push r15
@@ -1039,7 +1055,7 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
     mov eax, eax
     ret
 .endm
-# ymm3 is the masked function, ymm2 the masked argument, rbx the complete key.
+# ymm3 is the masked function, ymm2 the masked argument, rbp the complete key.
 # Only the tag differs when the function is the preceding fresh application:
 # OR with APP sets it either way. The sum contributes only nargs and work.
 .macro V_COMMIT m
@@ -1050,9 +1066,9 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
     vpblendw ymm3, ymm1, ymm4, 0x30
     vpblendw ymm3, ymm3, ymm5, 0x80
     vmovdqa [r8 + r10*8], ymm3
-    mov [r8 + r10*8 + 8], rbx
-    mov eax, r10d
+    mov [r8 + r10*8 + 8], rbp
     add r10d, {nu}
+    # The fresh continuation knows its function without a register.
     pop rbx
 .if \m == 1
     movzx ecx, word ptr [r8 + rbx*8 + {o_tag}]
@@ -1290,7 +1306,8 @@ lke_enter_\name:
 .Lleaf_2:
     V_LEAF ebx 1f
     jmp .Lstay_1_2
-1:  push rax
+1:  lea eax, [r10 - {nu}]
+    push rax
     call .Lleaf_new
     V_JOIN2 1 0
 .endif
@@ -1300,26 +1317,46 @@ lke_enter_\name:
     inc ecx
     and ecx, r11d
     mov eax, [rdi + rcx*4]
-    cmp [r8 + rax*8 + 8], rbx
+    cmp [r8 + rax*8 + 8], rbp
     jne .Lcoll_\m
     V_NEXT \m 0
-    # a new application: key rbx, free slot rcx (`app_new`, `app_facts`)
     .p2align 4
 .Lnew_\m:
 .if {makes}
     cmp r10d, [r14 + {s_efull}]
     jae .Lgrow_\m
     mov [rdi + rcx*4], r10d
-    mov eax, ebx
-    mov rcx, rbx
-    shr rcx, 32
+    mov eax, ebp
     vpand ymm3, ymm6, [r8 + rax*8]
-    vpand ymm2, ymm7, [r8 + rcx*8]
+    vpand ymm2, ymm7, [r8 + rbx*8]
     V_COMMIT \m
 .else
     jmp .Lgrow_\m
 .endif
-    # rax and ymm3 still name the APP just inserted. No allocation
+    # After an argument returned: function in rbx, argument in rax.
+.Lcoll_ret_\m:
+    test esi, esi
+    je .Lnew_ret_\m
+    inc ecx
+    and ecx, r11d
+    mov esi, [rdi + rcx*4]
+    cmp [r8 + rsi*8 + 8], rbp
+    jne .Lcoll_ret_\m
+    mov eax, esi
+    V_NEXT \m 0
+    .p2align 4
+.Lnew_ret_\m:
+.if {makes}
+    cmp r10d, [r14 + {s_efull}]
+    jae .Lgrow_\m
+    mov [rdi + rcx*4], r10d
+    vpand ymm3, ymm6, [r8 + rbx*8]
+    vpand ymm2, ymm7, [r8 + rax*8]
+    V_COMMIT \m
+.else
+    jmp .Lgrow_\m
+.endif
+    # r10 - NU and ymm3 still name the APP just inserted. No allocation
     # happened in V_VAR or a successful memo probe. Reuse its facts,
     # and search for the first empty slot without loading occupied nodes.
     .p2align 4
@@ -1328,9 +1365,9 @@ lke_enter_\name:
 .Lstay_\m\()_2:
 .if {makes}
     vpand ymm2, ymm7, [r8 + rbx*8]
-    shl rbx, 32
-    or rbx, rax
-    mulx rcx, rcx, rbx
+    rorx rbp, rbx, 32
+    lea rbp, [rbp + r10 - {nu}]
+    mulx rcx, rcx, rbp
 1:  and ecx, r11d
     cmp dword ptr [rdi + rcx*4], 0
     jne 2f
@@ -1341,15 +1378,19 @@ lke_enter_\name:
 2:  inc ecx
     jmp 1b
 .else
+    lea eax, [r10 - {nu}]
     jmp .Lstay_\m\()_0
 .endif
 .Lgrow_\m:
-    mov rsi, rbx
+    mov rsi, rbp
     V_RUST {v_app}
     V_NEXT \m 1
     # both parts are nodes of the file: so may be the whole
+.Lfile_ret_\m:
+    # Match the ordinary join before probing the two tables.
+    mov ebx, eax
 .Lfile_\m:
-    NODE_HASH rbx
+    NODE_HASH rbp
     movabs rsi, {ftab_at}
     and ecx, [r14 + {s_fmask}]
 1:  mov eax, [rsi + rcx*4]
@@ -1357,7 +1398,7 @@ lke_enter_\name:
     je 2f
     inc ecx
     and ecx, [r14 + {s_fmask}]
-    cmp [r8 + rax*8 + 8], rbx
+    cmp [r8 + rax*8 + 8], rbp
     jne 1b
     cmp byte ptr [r8 + rax*8 + {o_tag}], {app}
     jne 1b
@@ -1515,6 +1556,8 @@ lke_enter_\name:
     V_KIND 0 plain {other0} {beta0} {redex0}
     V_KIND 1 levels {other1} {beta1} {redex1}
     V_KIND 2 context {other2} {beta2} {redex2}
+.Lfresh_end:
+    lea eax, [r10 - {nu}]
 .Lend:
     ret
     # a new binder: key rax, tag esi, free slot rcx of the table at rbp (`binder`, `facts`)
@@ -1614,10 +1657,10 @@ lke_doors:
     V_DOORS 0
     V_DOORS 1
     V_DOORS 2
-    V_ROWS .Lend .Lvar_1_2 .Lstay_1_2 .Lapp_1_2 .Loth_1_2 .Loth_1_2 .Lstay_1_2
+    V_ROWS .Lfresh_end .Lvar_1_2 .Lstay_1_2 .Lapp_1_2 .Loth_1_2 .Loth_1_2 .Lstay_1_2
     V_ROWS .Lnobody .Lnobody .Lleaf_2 .Lapp_lp_2 .Loth_lp_2 .Loth_lp_2 .Lstay_1_2
-    V_ROWS .Lend .Lvar_0_2 .Lstay_0_2 .Lapp_0_2 .Loth_0_2 .Loth_0_2 .Lstay_0_2
-    V_ROWS .Lend .Lvar_2_2 .Lstay_2_2 .Lapp_2_2 .Loth_2_2 .Loth_2_2 .Lstay_2_2
+    V_ROWS .Lfresh_end .Lvar_0_2 .Lstay_0_2 .Lapp_0_2 .Loth_0_2 .Loth_0_2 .Lstay_0_2
+    V_ROWS .Lfresh_end .Lvar_2_2 .Lstay_2_2 .Lapp_2_2 .Loth_2_2 .Loth_2_2 .Lstay_2_2
     .popsection
 "#,
     nodes = const BASE, imt = const IMT, atab_at = const ATAB_AT, etab_at = const ETAB_AT, ftab_at = const FTAB_AT, nu = const NU, masks = const MASKS, nct = const (NCT - IMT), mul = const APP_MUL as i64,

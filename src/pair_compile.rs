@@ -1412,7 +1412,9 @@ impl Comp<'_> {
             pen.put(s.lifts[i])
         }
         // where the machine code goes on
-        let after = if s.nlifts != 0 { LKE_PAIR_WAYS[1] } else { at_yes() };
+        // Every general program begins with LKE_PB_FIRST, which leaves
+        // both children available to the success continuation.
+        let after = if s.nlifts != 0 { LKE_PAIR_WAYS[1] } else { LKE_PAIR_WAYS[8] };
         let then = match (s.nops, lv) {
             (0, 0) => after,
             (0, 1..=4) => LKE_PAIR_LEVELS[lv],

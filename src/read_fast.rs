@@ -931,31 +931,31 @@ std::arch::global_asm!(
     ".endm",
     ".macro LKE_RARE state",
     ".Llke_sets_\\state:", // not both plain: the two words decide (edx: their AND)
-    "  mov eax, [r12 + rsi]", // the first child's word
-    "  mov ecx, [r12 + rcx]", // the second child's
-    "  test edx, 0x40000000", // both there with td, the union beyond the first names: equal, or one has none
+    // Keep b in rcx for LKE_ENTER. Both loads zero-extend. If both
+    // have td and x == y or either word is -1, x & y already equals the
+    // selected word (x, y or x respectively). Without td use the full key.
+    "  mov eax, [r12 + rsi]",
+    "  mov esi, [r12 + rcx]",
+    "  test edx, 0x40000000",
     "  jz 6f",
-    "  cmp eax, ecx",
+    "  cmp esi, eax",
     "  je 7f",
-    "  cmp ecx, -1",
+    "  cmp esi, -1",
     "  je 7f",
     "  cmp eax, -1",
-    "  jne 6f",
-    "  mov eax, ecx",
-    "  jmp 7f",
+    "  je 7f",
     "6:",
-    "  shl rax, 32", // first word in the top half, zero CRC32 seed in eax
-    "  lea rdx, [rax + rcx]", // ecx was loaded by a 32-bit mov
+    "  shl rax, 32", // zero CRC32 seed
+    "  lea rdx, [rax + rsi]",
     "  crc32 rax, rdx",
     "  and eax, {UNIONS} - 1",
     "  shl eax, 4",
     "  add rax, [{UNIONS_AT}]",
     "  cmp rdx, [rax]",
     "  jne 8f",
-    "  mov eax, [rax + 8]",
+    "  mov edx, [rax + 8]",
     "7:",
-    "  mov [r12 + rbx], eax",
-    "  mov ecx, [r11 + rbx*8 + 12]", // b again: rcx held the second child's word
+    "  mov [r12 + rbx], edx",
     "  xor eax, eax",
     "  LKE_ENTER \\state",
     "8:",
@@ -973,12 +973,53 @@ std::arch::global_asm!(
     "  cmp rdx, [r11 + rax*8 + 8]",
     "  je 5f",
     "3:",
+    // FTAB has a power of two slots, at least 2^16. No wrap within
+    // a 256-slot block. At its edge probe one slot using the real mask.
+    // Every occupied slot still gets the full pair and tag comparison.
+    "  cmp cl, 251",
+    "  ja 4f",
+    "  xor eax, eax",
+    "  cmpxchg dword ptr [rbp + rcx*4 + 4], ebx",
+    "  je 1f",
+    "  cmp rdx, [r11 + rax*8 + 8]",
+    "  je .Llke_tag_\\state\\()_1",
+    "  xor eax, eax",
+    "  cmpxchg dword ptr [rbp + rcx*4 + 8], ebx",
+    "  je 1f",
+    "  cmp rdx, [r11 + rax*8 + 8]",
+    "  je .Llke_tag_\\state\\()_2",
+    "  xor eax, eax",
+    "  cmpxchg dword ptr [rbp + rcx*4 + 12], ebx",
+    "  je 1f",
+    "  cmp rdx, [r11 + rax*8 + 8]",
+    "  je .Llke_tag_\\state\\()_3",
+    "  xor eax, eax",
+    "  cmpxchg dword ptr [rbp + rcx*4 + 16], ebx",
+    "  je 1f",
+    "  cmp rdx, [r11 + rax*8 + 8]",
+    "  je .Llke_tag_\\state\\()_4",
+    "  add ecx, 4",
+    "  jmp 3b",
+    "4:",
     "  inc ecx",
     "  and ecx, dword ptr [{MASK}]",
     "  xor eax, eax",
     "  cmpxchg dword ptr [rbp + rcx*4], ebx",
     "  jne 2b",
+    "1:",
     "  LKE_DONE \\state",
+    ".Llke_tag_\\state\\()_1:",
+    "  add ecx, 1",
+    "  jmp 5f",
+    ".Llke_tag_\\state\\()_2:",
+    "  add ecx, 2",
+    "  jmp 5f",
+    ".Llke_tag_\\state\\()_3:",
+    "  add ecx, 3",
+    "  jmp 5f",
+    ".Llke_tag_\\state\\()_4:",
+    "  add ecx, 4",
+    "  jmp 5f",
     "5:",
     "  movzx eax, byte ptr [r11 + rax*8 + 28]",
     "  cmp al, [r11 + rbx*8 + 28]",
@@ -1152,11 +1193,15 @@ std::arch::global_asm!(
     "  vpaddusb ymm5, ymm5, ymm2", // record, fn and arg, tag and nargs in one
     "  vmovdqa [r11 + rbx*8], ymm5",
     "  mov edx, [r11 + rsi*8 + 16]", // td
-    // As in app_td, only a Pi supplies a body. eax is zero for LKE_SETS.
+    // The full record store already wrote c = 0. Both joined masks
+    // clear dword 4, and vpackusdw takes its two words from nonpositive
+    // dwords of ymm8. The optional ninth digit uses VEX.128 (zero high
+    // lane). Only a Pi replaces this zero, exactly as in app_td.
     "  cmp byte ptr [r11 + rdx*8 + 28], {PI}",
+    "  jne 7f",
     "  mov edx, [r11 + rdx*8 + 12]",
-    "  cmovne edx, eax",
     "  mov [r11 + rbx*8 + 16], edx",
+    "7:",
     "  LKE_HASH {MIX_APP}",
     "  LKE_SETS {APP}, chain",
     ".endm",
