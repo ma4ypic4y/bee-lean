@@ -49,7 +49,7 @@ pub struct Info {
 
     // K_DEF: 0 opaque, h + 1 regular, u32::MAX abbreviation. Steers the order of unfolding, nothing else
     pub height: u32,
-    pub ind: u32, // K_CTOR: its type; K_REC: the type of the major premise; K_IND: its first constructor or 0
+    pub ind: u32, // K_CTOR: its type; K_REC: the type of the major premise; K_IND: its first constructor; without one (nm = 0) it is 0, which is a name, too
     pub rules: u32, // K_REC: first of `nrules` entries of `Env::rules`
     pub nrules: u16,
     pub cidx: u16,

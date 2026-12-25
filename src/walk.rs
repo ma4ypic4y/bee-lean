@@ -1464,7 +1464,7 @@ impl Kernel {
         }
         // files older than format 3.2.0 have no such flag: asked below, where the type of x is known
         let old = info.flags & I_PROJ == 0;
-        if old && self.format_320 || info.ind == 0 {
+        if old && self.format_320 || info.nm == 0 {
             return no("projection of a type without projections");
         }
         let c = inf(info.ind);

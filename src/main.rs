@@ -73,6 +73,11 @@ fn check(path: &str) -> i32 {
             eprintln!("decline: a number that is needed is too long for Lean's kernel");
             2
         }
+        // Lean's kernel goes by the name, whatever is declared under it (prelude.rs, asks, other_name)
+        Ok(()) if k.other_name() => {
+            eprintln!("decline: a name that Lean's kernel goes by is not declared as Lean declares it");
+            2
+        }
         Ok(()) => 0,
         // "different" may come from an operation that was not computed (native.rs): no answer
         Err(kernel::Stop::Reject(m)) if k.ex.unknown => {

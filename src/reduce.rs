@@ -415,7 +415,7 @@ impl Kernel {
 
     /// One step for the recursor or quotient constant `head` applied to `args`, if the major premise allows it. The
     /// result is a term and the arguments it is applied to.
-    fn reduce_rec(&mut self, head: ExprId, args: &[ExprId], cheap: bool) -> R<Option<(ExprId, Vec<ExprId>)>> {
+    pub(crate) fn reduce_rec(&mut self, head: ExprId, args: &[ExprId], cheap: bool) -> R<Option<(ExprId, Vec<ExprId>)>> {
         self.guard()?;
         // Lean's kernel leaves only fields unread where it is quick: what a recursor takes apart it always reduces in full
         let cheap = cheap && !self.ex.look;

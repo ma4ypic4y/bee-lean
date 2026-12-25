@@ -1184,6 +1184,11 @@ impl Kernel {
             }
             return reject("inductive block has constructors or recursors but no types");
         }
+        if !self.pre.waits.is_empty() {
+            let mut terms: Vec<ExprId> = b.types.iter().map(|x| x.ty).chain(b.ctors.iter().map(|x| x.ty)).collect();
+            terms.extend(b.recs.iter().flat_map(|x| x.rules.iter().map(|r| r.rhs).chain([x.ty])));
+            self.asks(&terms)
+        }
         let uparams = b.types[0].uparams.clone();
         let num_params = b.types[0].num_params;
         self.check_uparams(&uparams)?;

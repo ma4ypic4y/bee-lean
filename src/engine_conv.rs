@@ -1574,7 +1574,7 @@ impl Kernel {
         if self.en.over {
             return false;
         }
-        // partial applications of constructors and recursors: compare under one more argument
+        // partial applications of constructors: compare under one more argument; of recursors: under all up to the major premise
         for (x, y) in [(a, b), (b, a)] {
             let h = nd(nd(x).head);
             if h.tag != CONST {
@@ -1582,10 +1582,13 @@ impl Kernel {
             }
             let i = inf(h.a);
             let k = nargs(x);
-            let one = i.kind == K_CTOR && k < i.np as usize + i.nf as usize && inf(i.ind).flags & I_ETA != 0
-                || i.kind == K_REC
-                    && k == i.np as usize + i.nm as usize + i.ni as usize
-                    && (i.flags & I_K != 0 || inf(i.ind).flags & I_ETA != 0);
+            if i.kind == K_REC && i.flags & (I_K | I_ETA) != 0 {
+                if let Some(r) = self.e_lacks_major(x, y, i, k) {
+                    return r;
+                }
+                continue;
+            }
+            let one = i.kind == K_CTOR && k < i.np as usize + i.nf as usize && inf(i.ind).flags & I_ETA != 0;
             if !one {
                 continue;
             }
@@ -1621,6 +1624,36 @@ impl Kernel {
             return !self.en.over && self.e_conv(t, u);
         }
         false
+    }
+    /// x is a recursor of a type with K or eta on k arguments. When its major premise is missing, and perhaps indices, minor
+    /// premises, motives and parameters in front of it: both sides on new variables for all that is missing, x one step on.
+    /// None: nothing is missing, y is no function on the same types, or x does not move, and then the variables say nothing.
+    #[cold]
+    #[inline(never)]
+    fn e_lacks_major(&mut self, x: u32, y: u32, i: &Info, k: usize) -> Option<bool> {
+        let all = i.np as usize + i.nm as usize + i.ni as usize + 1;
+        if k >= all {
+            return None;
+        }
+        let (mut u, mut v) = (x, y);
+        for _ in k..all {
+            let (d, e) = (self.e_dom_of(u)?, self.e_dom_of(v)?);
+            if d != e && !self.e_conv(d, e) {
+                return None;
+            }
+            let c = self.mk_cell(d, nd(u).cell.max(nd(v).cell).max(nd(d).cell) as u32, 0);
+            (u, v) = (self.e_apply(u, c), self.e_apply(v, c));
+        }
+        let w = self.e_core(u);
+        if self.en.over || w == u {
+            return None;
+        }
+        self.audit_nodes("the step of a recursor on new variables", u, w);
+        let r = self.e_conv(w, v);
+        if r && !self.en.over {
+            self.audit_nodes("a recursor that lacks arguments", x, y)
+        }
+        Some(r)
     }
     /// The domain of a function's type; None: n is no function.
     fn e_dom_of(&mut self, n: u32) -> Option<u32> {

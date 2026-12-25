@@ -17,8 +17,9 @@
 //!    order of the variables it is two words, the i-th lowest bit to the i-th lowest, and a type fits when its variables have
 //!    the same ranks on both sides (`ranks-new`) and those that were there keep theirs (`ranks-old`).
 //! 2. The types agree under the map, and so on through the variables they name (`types`).
-//! 3. A `let` variable goes to a `let` variable (`let-plain`) with the same value (`let-value`); a plain one may go to
-//!    either: less was used of it than is there.
+//! 3. A `let` variable goes to a `let` variable (`let-plain`) with the same value (`let-value`), and a plain one to a plain
+//!    one (`plain-let`). By the argument above a plain one could go to either, for less was used of it than is there; but
+//!    the value may be a number that Lean's kernel refuses, and then nobody would look at it (`look.rs`).
 //! 4. The loop ends early only where both contexts are the same cells from here on and all variables that are left go to
 //!    themselves (`rest`), compared as numbers (`wrap`): then so do all that their types name.
 //! 5. Two nodes are one shape: equal numbers (`shape`), which a node without one never has (`shape.rs`); closed ones only
@@ -334,6 +335,10 @@ impl Kernel {
                     return x;
                 }
             }
+            // a plain variable is no pattern for a `let`
+            if a.val == 0 && b.val != 0 && !brk("plain-let") {
+                return 0;
+            }
             // what was used of a `let` must be there again
             if a.val != 0 {
                 if b.val == 0 {
@@ -445,6 +450,10 @@ impl Kernel {
                 }
                 let (a, b) = (cells.get_unchecked(c0 as usize), cells.get_unchecked(c as usize));
                 if !brk("types") && !self.same(m, a.dom, o as u32 + 1, b.dom, t as u32 + 1) {
+                    return false;
+                }
+                // a plain variable is no pattern for a `let`
+                if a.val == 0 && b.val != 0 && !brk("plain-let") {
                     return false;
                 }
                 // what was used of a `let` must be there again

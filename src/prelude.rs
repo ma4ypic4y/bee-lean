@@ -80,6 +80,11 @@ pub struct Prelude {
     pub unknown: bool,
     /// verified native operations: name of the constant -> operation
     pub ops: IdMap<NameId, Op>,
+    /// definitions with the name of a native operation that are not shown to be Lean's: Lean's kernel computes them all the
+    /// same. No declaration may speak of one (`asks`)
+    pub waits: Vec<NameId>,
+    /// a declaration spoke of one of them
+    spoken: bool,
 
     // Names used by the shape and equation checks.
     uint8_of_bitvec: NameId,
@@ -121,6 +126,11 @@ pub struct Prelude {
     fin_mk: NameId,
     fin_internal_of_nat: NameId,
     nat_mod_lt: NameId,
+    /// The operations that Lean's kernel computes by these names, whatever stands under them in the file.
+    by_name: Vec<NameId>,
+    /// `optParam` and its like, with the number of arguments, and whether the file declares it as Lean does: Lean's kernel takes
+    /// them off the types of parameters and fields by their names when it derives a recursor.
+    taken_off: Vec<(NameId, u32, bool)>,
     /// largest name id interned by `init_prelude`; `after_decl` returns at once for anything larger
     watch_max: NameId,
     /// constants compared with ops_data.txt, and whether they and all they mention are Lean's (`known_shape`)
@@ -249,6 +259,27 @@ impl Kernel {
         p.fin_mk = self.nm.dotted("Fin.mk");
         p.fin_internal_of_nat = self.nm.dotted("Fin.Internal.ofNat");
         p.nat_mod_lt = self.nm.dotted("Nat.mod_lt");
+        for (n, args) in [("optParam", 2), ("autoParam", 2), ("outParam", 1), ("semiOutParam", 1)] {
+            p.taken_off.push((self.nm.dotted(n), args, false))
+        }
+        p.by_name = vec![
+            p.nat_add,
+            p.nat_sub,
+            p.nat_mul,
+            p.nat_div,
+            p.nat_mod,
+            p.nat_gcd,
+            p.nat_beq,
+            p.nat_ble,
+            p.nat_land,
+            p.nat_lor,
+            p.nat_xor,
+            p.nat_shift_left,
+            p.nat_shift_right,
+            p.nat_pow,
+            p.byte_array_size,
+            p.byte_array_get,
+        ];
         // Every name above was interned in this call; anything the file declares later has a larger id.
         let mut max = 0u32;
         for n in [
@@ -322,6 +353,9 @@ impl Kernel {
             if n > max {
                 max = n;
             }
+        }
+        for x in &p.taken_off {
+            max = max.max(x.0)
         }
         p.watch_max = max;
         self.pre = p;
@@ -506,18 +540,76 @@ impl Kernel {
             self.enable(name, Op::BytesSize, ok);
         } else if name == p.byte_array_get {
             let ok = self.check_bytes_get(name)
+                // letter by letter with all below it, which may stand before `Nat.mod`, `Bool` and `UInt8.ofNat`. Those tell what
+                // a literal opens into, and there is none before `bytes_ok`
                 || (self.pre.bytearray_ok
                     && self.has_op(self.pre.nat_add, Op::Add)
-                    && self.has_op(self.pre.nat_mod, Op::Mod)
                     && self.has_op(self.pre.nat_pow, Op::Pow)
                     && self.check_data_op(
                         "ByteArray.getAsNat!",
-                        &[(self.pre.nat_add, Op::Add), (self.pre.nat_mod, Op::Mod), (self.pre.nat_pow, Op::Pow)],
-                        true,
+                        &[(self.pre.nat_add, Op::Add), (self.pre.nat_pow, Op::Pow)],
+                        false,
                     ));
             self.enable(name, Op::BytesGet, ok);
+        } else if let Some(i) = p.taken_off.iter().position(|x| x.0 == name) {
+            self.pre.taken_off[i].2 = self.gives_first(name, self.pre.taken_off[i].1);
         }
         Ok(())
+    }
+
+    /// Is `name` a definition whose value is its first argument, of n: `fun a _ => a`?
+    fn gives_first(&self, name: NameId, n: u32) -> bool {
+        use crate::heap::Node as N;
+        let Some(Kind::Def { value, .. }) = self.env.get(name).map(|d| &d.kind) else { return false };
+        let mut v = *value;
+        for _ in 0..n {
+            let N::Lam(_, b) = self.node(v) else { return false };
+            v = b
+        }
+        matches!(self.node(v), N::BVar(i) if i + 1 == n)
+    }
+
+    /// Lean's kernel goes by some names, whatever the file declares under them. What it finds then need not follow from the
+    /// file's declarations, and nobody lists all the ways in which it matters. So it is asked where it cannot matter: a name counts
+    /// from the moment it is shown to be Lean's; before that no declaration may speak of it. Else the run goes on, may still
+    /// refuse the file, but does not accept it. This is asked at each declaration, with its type, its value, a block's types
+    /// and rules: every constant that a check can meet stands in one of them.
+    #[inline(always)]
+    pub(crate) fn asks(&mut self, terms: &[ExprId]) {
+        if !self.pre.waits.is_empty() {
+            self.pre.spoken |= terms.iter().any(|&e| self.mentions(e, |n| self.pre.waits.contains(&n)))
+        }
+    }
+
+    /// Asked at the end of the run: does the file declare one of the names that Lean's kernel goes by otherwise than Lean does,
+    /// so that it can matter? An operation: a definition that is spoken of (`asks`), or anything that is no definition; with
+    /// levels it is another constant for Lean's kernel, and so are `Nat.zero` and `Nat.succ`. `Bool.true` and `optParam` are
+    /// names there, whatever their levels.
+    pub fn other_name(&mut self) -> bool {
+        let p = &self.pre;
+        let (nat, bool_) = (p.nat, p.bool_);
+        let (numbers, truth) = ([(p.nat_zero, 0), (p.nat_succ, 1)], [(p.bool_true, 0)]);
+        let (numbers, truth) = (self.has_ctors(nat, &numbers), self.has_ctors(bool_, &truth));
+        let p = &self.pre;
+        let there = |n: NameId| self.env.get(n).is_some_and(|d| d.uparams.is_empty());
+        p.spoken
+            || p.by_name.iter().any(|n| there(*n) && !p.ops.contains_key(n) && !p.waits.contains(n))
+            || (there(p.nat_zero) || there(p.nat_succ)) && !numbers
+            || self.env.get(p.bool_true).is_some() && !truth
+            || p.taken_off.iter().any(|x| !x.2 && self.env.get(x.0).is_some())
+    }
+
+    /// Is t declared as `t : Type`, without levels, and are these its constructors, of so many fields? There may be others, in any
+    /// order. What Lean's kernel does by such a name follows for a constructor: x is y where `Nat.succ x` is `Nat.succ y`, a number of
+    /// it is `Nat.zero` or a successor. And a closed term beside `Bool.true` is brought to its form before all else here, too, where
+    /// the type is no proposition.
+    fn has_ctors(&mut self, t: NameId, ctors: &[(NameId, u32)]) -> bool {
+        let level = self.lv.mk(LNode::Succ(0));
+        self.env.get(t).is_some_and(|d| {
+            d.uparams.is_empty() && matches!(self.node(d.ty), crate::heap::Node::Sort(l) if l == level)
+        }) && ctors.iter().all(|&(n, fields)| {
+            self.env.ctor(n).is_some_and(|c| c.induct == t && c.num_params == 0 && c.num_fields == fields)
+        })
     }
 
     fn report(&mut self, name: NameId, ok: bool, what: &str) {
@@ -539,6 +631,11 @@ impl Kernel {
             }
         } else {
             self.ex.foreign = true;
+            // with levels it is another constant for Lean's kernel, whatever its name
+            let def = |d: &crate::env::Decl| d.uparams.is_empty() && matches!(d.kind, Kind::Def { .. });
+            if self.env.get(name).is_some_and(def) {
+                self.pre.waits.push(name)
+            }
             if debug_prelude() {
                 eprintln!("prelude: {} not verified", self.nm.show(name));
             }

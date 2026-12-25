@@ -1,6 +1,6 @@
 # the sources of this tree
-# program 394c9483bc437e81a0fd17bb67e5d60e42844cc4134252c4cc25b40b01ab1f39
-# the tests of the Lean Kernel Arena as of its build of 2026-12-23 22:08 UTC: the 488 of its commit 54aba9629398, and new, the 17 added until 78064f18e0b9; no other test file changed until that build
+# program 526a97c166e55e061bc2df8e45389a227e4431eede134f80979a59eb12b8e79c
+# the tests of the Lean Kernel Arena as of its build of 2026-12-24 22:16 UTC, its commit 933727a80eb6
 # exit: 0 accept, 1 reject, 2 decline; corpora.tsv: one of the nine whole libraries, whose run that table holds
 # test	sha256	expected	exit	new	from
 bad-prelude/forged-bool-swapped-beq-false	64343c8d8c2daa2182eacbd0f1011b1011bcb511971c9a8dfaab93b3e62632ad	reject	1		run
@@ -20,7 +20,7 @@ bad-prelude/nat-add-native	6281b2ecdb869ea6fec0f4b7bd7dfcfadd7ce820b16071c31649e
 bad-prelude/nat-as-axiom-lit	262cb946c69dab57aacd1e2e77dd63784e55b580da6998fd70fe965b8ce82e21	reject	1		run
 bad-prelude/nat-as-def-lit	ceda4e7056075f2d7b8f8bdf550bfa8ba05209785bbe934570d26a9f0c98b981	reject	1		run
 bad-prelude/nat-in-prop-lit	4c30cfd54f053c0137408ece43e5fa06f36607a361acf9882799ddcc70b6fd4d	reject	1		run
-bad-prelude/nat-lor-sampled	9dfe40d049c0144aff579cdc465e18d1c3c11d5991b173ce29e3cfca8e97e23f	reject	1	new	run
+bad-prelude/nat-lor-sampled	9dfe40d049c0144aff579cdc465e18d1c3c11d5991b173ce29e3cfca8e97e23f	reject	1		run
 bad-prelude/nat-one-ctor-lit	670d3591a32c25678c694bea3e81e042ff86c795e7a27af7accecec5a03cc921	reject	1		run
 bad-prelude/nat-swapped-ctor-order-lit	b6b1874ad62062466067173eaad5a89b3c249ef913b09ce31794aee1d53939d8	reject	1		run
 bad-prelude/nat-univ-poly-lit	89ffc0e91cb24854c19f2a51b1e20c6e77aad40e9519073741ac72433cb6fafb	reject	1		run
@@ -30,25 +30,28 @@ bad-prelude/str-empty-type-lit	e0effc4bee4d24d22ddfbc62a90a01584d82fbda60e940795
 bad-prelude/str-wrong-ctor-lit	4f8a279671e66bda4b1ba9b7753ed85f7e096c2c42288348f8fd4f03a243f558	reject	1		run
 bad-prelude/unsafe-nat-false	5f910c126c0f51ed1e5185b7ef19b1f2a7d7344e3a1f30f71b1551f488082134	reject	1		run
 bad-prelude/unsafe-string-false	0415f81a1709868c3f013864c68f4476436b6ceb3ca3dc12687524087b6627c5	reject	1		run
-bugs/binder-local-reuse	e55262366e5f6f103304e9f6480d99ac6173180f4c11e5b9120d5e1d45e85f32	reject	1	new	run
-bugs/binder-local-reuse-deferred	d33bb4443fa03ea9593563bde783aca6daaa4671f8c9c933f2ee0be766a9f70e	reject	1	new	run
-bugs/binder-local-reuse-value	9e4415796f21ea982a74da5375df3a06648f7b2af9d2b80e0ed73694d7085b9d	reject	1	new	run
-bugs/bvar-index-overflow	b1632a7407ecc6a61f513bd3dc4915d0d1f9b124499d4df6a1b6d216f5f6e1de	reject	2	new	run: decline: too many open binders
+bugs/anonymous-name-bool	546744add1e6b847b5f80546e051cbb6b633141f4e3dd6c1bf08dadaa8c5a49e	reject	1	new	run
+bugs/anonymous-name-nat-ble	32535176998db15309e5dd7a64a44238f8c1d9f77e69ca5bf85d3d2ed9a31b04	reject	1	new	run
+bugs/anonymous-name-quot-lift	dc47aca32db43f813c458cc836d3b004681b55c4b7f51fba7f8aeaff651d2549	reject	1	new	run
+bugs/binder-local-reuse	e55262366e5f6f103304e9f6480d99ac6173180f4c11e5b9120d5e1d45e85f32	reject	1		run
+bugs/binder-local-reuse-deferred	d33bb4443fa03ea9593563bde783aca6daaa4671f8c9c933f2ee0be766a9f70e	reject	1		run
+bugs/binder-local-reuse-value	9e4415796f21ea982a74da5375df3a06648f7b2af9d2b80e0ed73694d7085b9d	reject	1		run
+bugs/bvar-index-overflow	b1632a7407ecc6a61f513bd3dc4915d0d1f9b124499d4df6a1b6d216f5f6e1de	reject	2		run: decline: too many open binders
 bugs/closure-level-subst	ba61ad635f4a1e8929b3ada25df22a8ab854f908d5fac44f9e7bf5f2d91ae3a0	reject	1		run
 bugs/const-level-arity	b30b02ddb9a2ecad016e5b48fcfc17b21931bdc6b3be6c7b57cf4f60cf263e85	reject	1		run
 bugs/constlevels	8a2fdeb3d02a40133906ec86623ee393217ecd00767fa72c9fb45507ee13f942	reject	1		run
 bugs/ctor-num-fields	48e1f971601cb93f4cdbd9588fc78d418de01613b42cf7ee14cf567de208d4e2	reject	1		run
-bugs/ctor-type-lambda	74dc3d07ac903cf3c44044479b7d21c52dbc27c4e68c705cbbc60687377d4c9b	reject	1	new	run
+bugs/ctor-type-lambda	74dc3d07ac903cf3c44044479b7d21c52dbc27c4e68c705cbbc60687377d4c9b	reject	1		run
 bugs/def-undeclared-universe	2d0b1e3e2212774a48425d040a0a5bc7cd56d69a985492086a37b5395ea0858f	reject	1		run
 bugs/def-undeclared-universe-imax	3701b36904be86c96282f0c67958ce177f13f663c4560fc22ae4314ae5ffd6eb	reject	1		run
-bugs/def-undeclared-universe-sort	9343bfe3560e31abb6bd194027470106cbb52b69d9a5654527308fe2955a976c	reject	1	new	run
+bugs/def-undeclared-universe-sort	9343bfe3560e31abb6bd194027470106cbb52b69d9a5654527308fe2955a976c	reject	1		run
 bugs/eta-ctor-alias	4a909a3126221960b084d0f576fc6d0d21306c1e80ff35c3885ff3f0dfb5a0b3	reject	1		run
 bugs/host-name-shadow	76a85c42edce909776d8015ebd086051a4d6859ce212d3ffb8ccf95d0e0b6497	reject	1		run
 bugs/inductive-forged-all	ea4da91b257d9829ad0202fcb54307e46c9e6e8cda9324d2d1d4725f917aa7a9	reject	1		run
 bugs/inductive-split-all	a5049d820a795e9b24e94ec264cfd06b4d38265c639d99f3c73528bdab1b0ea1	reject	1		run
 bugs/inductive-universe-offset	695caa8ebc7701f32d77d194ef786a9fdc45bbc321308cb2bca2483da7d3978b	reject	1		run
 bugs/k-rec-conv	34a9477ec52faeb0f0fe4e7542b1195f4a4afeeffd36896e37cc16b6be65c286	reject	1		run
-bugs/k-rec-nested-type-index	cef3b8d3638524eddad0423ca5047853d9daae51cb08e32d3afd4bd0e12c302b	reject	1	new	run
+bugs/k-rec-nested-type-index	cef3b8d3638524eddad0423ca5047853d9daae51cb08e32d3afd4bd0e12c302b	reject	1		run
 bugs/large-elim-index-occurs	8995029b681c9af34167cee5164f28768e932fbb4481c6846980d75a5b7337e6	reject	1		run
 bugs/large-elim-param	329af63a8919f7a10452af0e8029ebd12035a51097d7694a57fa2b5df70ef8ad	reject	1		run
 bugs/large-elim-prop-bool	6d911bc9fe90b67625284320f458ecd3ca87df5a8a45bf4a57700da1e1064b36	reject	1		run
@@ -60,12 +63,12 @@ bugs/nat-div-zero	bac209cd4da9b5e496af54b80c075f5b9b627f4ca3128e269331decbf9abdb
 bugs/nat-log2-not-native	7a68b4a438d7bbf387498ccb2ffa5c650ae025e661d7875b8e53ffdd4d871692	accept	0		run
 bugs/nat-log2-not-native-bad	cf200593c01f5c378aacf58d14ce14eb92325ed333cfbe580fbbfc4b065114cb	reject	1		run
 bugs/nat-pow-huge	f9884e409575a263cb9eb0b37068968cd11330f3bf0943eb1b5b5fdd7a979d19	reject	1		run
-bugs/nat-pow-size	cab197bcf63433588b6567fbfe73e6ac44f3c7821080f238fd5de6997cdb6aa5	accept	0	new	run
+bugs/nat-pow-size	cab197bcf63433588b6567fbfe73e6ac44f3c7821080f238fd5de6997cdb6aa5	accept	0		run
 bugs/nat-rec-k-lie	50bb2b67ca47a042f511ff829cc3df593ddb50cd3ba06d4c4919c252a9328a4c	reject	1		run
 bugs/nat-rec-rules	3234bbca4aa8fa315a543711b3def0e2e420a75e2305275ca328199cb66a5e60	reject	1		run
 bugs/nat-shift-huge	597aae0192cfc1af3ea5d95f3066f0e90472e9f99af33a9a2c51f80303d87eb6	accept	0		run
 bugs/nested-in-nonuniform	19d08019895d32d977ce3a8181d46dda8c61137508874e7e25db78c8929b1001	reject	1		run
-bugs/nested-in-prop-container	baa7053279635cf1854be070085c4692f9bdb888bc2fcc93e4faf66c7afe6e0a	reject	1	new	run
+bugs/nested-in-prop-container	baa7053279635cf1854be070085c4692f9bdb888bc2fcc93e4faf66c7afe6e0a	reject	1		run
 bugs/nested-name-capture	91371f46be66ccb365f32301a28caf6319cdefc620b1358f6b48d34b4d15491a	reject	1		run
 bugs/nested-negative	a8bbf570dd4fa809bea098abe5b801850ee9d979789bfec989c9f43e44b6f08a	reject	1		run
 bugs/nested-rec-hijack	eae950c11e810b9d11f9af2f45577df707755a1f8baf2eb16611efb7e805f338	reject	1		run
@@ -85,7 +88,7 @@ bugs/rec-rule-wrong-arg	d9ea6e124ce8082b5ccde06bfff7583f9387bebb58099fe1e8208208
 bugs/str-lit-utf8	141b96ec3618a5534eeb57a6e98629b572cc0e7c1556bc7c37b60aad65e8b5b9	accept	0		run
 bugs/str-lit-utf8-bad	896c9027448eedccb149449b9792c4cefd3d2b6dc4e9b8edfda22f6d04a4e01d	reject	1		run
 bugs/string-fold-instance	901469908f65bba4b7f5e8c1a0a907954680f019266b94439e450a8c46788c4c	reject	1		run
-bugs/unit-eta-cache-inductive	5d1c23923fc3b924a043dfb97633a2db8666b2ed5cc06e47f76de45d6634a1f6	reject	1	new	run
+bugs/unit-eta-cache-inductive	5d1c23923fc3b924a043dfb97633a2db8666b2ed5cc06e47f76de45d6634a1f6	reject	1		run
 bugs/unit-rec-rule	f04ce31104a5bf3f768617311e5c521188b4105666d04799479375ead1cf64af	reject	1		run
 cedar	787b0e0790186f14f79f450896650fe120cd64efcdb4ca9220667612519f0a79	accept	0		corpora.tsv
 con-leche	18657ec210a349c4d817057beba0a827c10dcb23c500e79787fa3f1cf4e5c468	accept	0		corpora.tsv
@@ -105,7 +108,9 @@ init	08ba5bcf28eed731b5861392c6e13b1a35f1ffef94d1f1872230b3f895636883	accept	0		
 init-prelude	7a146beac19250762fc384ef3327ae69b59101536e013eda55661f729db75619	accept	0		corpora.tsv
 mathlib	69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290	accept	0		corpora.tsv
 navier-stokes-euler	632943fca6795d48bc13e703aabfaef39931f9445f1275d2150a44f4de7b55e6	accept	0		corpora.tsv
+other/anonymous-name-def	c8b16517dabf006bba27c14930ce733ff5edb00977834f6fdd2ff7bda9e28062	accept	0	new	run
 other/extra-rec	bf805398905f1ecee6f0f11e6c106533d295b484c4907957e4d7260a5a43cd45	reject	1		run
+other/format-version-escaped	f2ba4b8d5fe3efa2fe3bf61c6e78abc3b8b5301d1a30f9986aa64790705d2f83	accept	0	new	run
 other/inductive-type-ill-typed	5b6f762060f96606c356bc3d5ceae986dc7fa9afe10f20a3a7a41faecde41761	reject	1		run
 other/inductive-undeclared-universe	b872e199dd9216a87a733421eb33b0adc5f6341dc8c1d6d24d9da65dfe8eb1d6	reject	1		run
 other/mutual-index-member	778fedc750b69a86a1bed01013ddc062ba155bfd6fdb6af81eb558647f10582d	reject	1		run
@@ -117,11 +122,11 @@ other/names-same-spelling	00e4cabdac9068375cc5157769d1b7ec02cbbe92b883ae449b16d8
 other/nat-lit-add	5d291c9461ecff8944659327e3b95b21ac5acecc0f761477099dbaf832f2c682	accept	0		run
 other/nat-lit-add-bad	8000cc91d4f7c621ec581895615b16fb4b3a6922e4358f25ee942e48c9969aeb	reject	1		run
 other/nat-lit-ble	80d4eaf8208ff74f0f34f5718e07aa4572352f32dc60795974e3fc8e665f54d8	accept	0		run
-other/nat-lit-offset	9b9570b5055cba944de90d28ef6f07fc55a829a5d3f35505f3c4b535689e0275	accept	0	new	run
+other/nat-lit-offset	9b9570b5055cba944de90d28ef6f07fc55a829a5d3f35505f3c4b535689e0275	accept	0		run
 other/nat-lit-offset-whnf	1e91338342e28e3c357b5910007c322a1fedd6dddc21fca6f862acf935ca9deb	accept	0		run
 other/nat-lit-open-op	e5048eed86bdebd339901e5898123c2caa6a1b7044fb8f3088467d924f1471bd	accept	0		run
 other/nat-lit-sub	13515e6e95322bb05986575a126d7ebc80ba57bb72c63922dafd90e69263da81	accept	0		run
-other/nat-pow-base-zero-one	4986ef10f86824f2a2834e41c0240830e68c8b6efc7c1d94d663f9de28fed48a	accept	0	new	run
+other/nat-pow-base-zero-one	4986ef10f86824f2a2834e41c0240830e68c8b6efc7c1d94d663f9de28fed48a	accept	0		run
 other/nested-arg-names-ctor-ill-typed	9c28d8231492a0045dc22b7e5f9988a3811cfd20c910a2f7f9913ddd1ace32ea	reject	1		run
 other/nested-binder-index	910be8010b981dfc967b36bb772b96c477ef26fd3c9e8ed2cc0b063a68b5963c	accept	0		run
 other/nested-container-universe	297f0c9c72b523aa6074cabca340b7b3e2b4fe76e0db3ddf2403362b9c6ce337	reject	1		run
@@ -130,9 +135,13 @@ other/nested-index-type-param	d65a7c04152a6bd13d2e7446afaca42bf94fbed35acb7492b2
 other/nested-phantom-ill-typed	92a54f938e85fde7f79cd4fa6023a3fe30b0cbb8e428e0817b322d28f566b16d	reject	1		run
 other/nested-pi-arg-nested	b91ef970ac870b1cc2cf820687e33f0d2fdd8c8fd46765f345c886a951353e63	accept	0		run
 other/nested-via-second-mutual	d02c7798960f5ed3fa2f622639041161733ec49ace5921b5924d92980ca4fb3f	accept	0		run
+other/opaque-unread-arg	62d5e11ba97fd092d991a288d3194afdcfdad4bad0bc4b6f094dd560ae0fa766	reject	1	new	run
+other/opaque-unread-arg-def	5056846db5f65e972f3ba3c89c03ab2af3afc0784b6a2b01f714101ab59b9add	reject	1	new	run
 other/orphan-ctor	604687397640db251aec2dfb32369446a38ffb6306d6597abdc6b3483c0e010d	reject	1		run
 other/proj-of-prop	448fe994e82873155266961446919ccf44bf895904ae5ca5a72865476d5aef5f	reject	1		run
 other/proof-param-ok	ff2795d84f820ba720eae24edc0099a9c3fdaf7b7f37828ae7b453c3ef35fcc9	accept	0		run
+other/rec-duplicate-level-param	f6975a9fd7a7b2fec1b0bcf175e4e9cbc4629a5ac265498fd45ee2fd2beccdb0	reject	1	new	run
+other/rec-k-partial-eta	8d3871801921a145c1cee619a86b4dc82c6dcefc06ebf456359462e589ec126f	accept	0	new	run
 other/str-cesu8-surrogate-pair	ff343b95366df1309ebabc972440587b22a0ff23b8c628c8d95eb9f80b241c6e	reject	1		run
 other/str-escape-bmp	651a2b4dd1a4ea975594467c40509f20c2ba0a5b26db1d916b3fc39ab3fda1f7	accept	0		run
 other/str-escape-short	35770cb22efb24cf3a7a96fb05ae20a121a86bbab5290bbd9d370bf5cc324aab	accept	0		run
@@ -166,7 +175,7 @@ perf/ite-taken-branch	a417b020e9229311f53c5292c6031dbf3ad2549589869ecb4a955ee6b2
 perf/ite-taken-branch-bad	9b4c2a933f7eb454be85ba9f8dc654fc8e0acf027813e62d636eadc4079cc174	reject	1		run
 perf/let-fold	46c1a99a2cd76be4f9818dbe4672f9b134d17dc03cfccfa1695242c0ffa8c5d8	accept	0		run
 perf/let-ladder	a73fe6e49728e712fee632f7bf58e4d005a27138b9b5ee38bf6b61acb014e232	accept	0		run
-perf/level-max-imax	497eca08fcd4c7bba19218d6ebc7332e483dc2f3ba3b38dda0d8361a448940d5	accept	0	new	run
+perf/level-max-imax	497eca08fcd4c7bba19218d6ebc7332e483dc2f3ba3b38dda0d8361a448940d5	accept	0		run
 perf/loop-unfolded-once	262e6793a692a4f818559da053e54f7a0825ceb227b1b67ebc4f6c668cc45b56	accept	0		run
 perf/loop-unfolded-once-bad	15d5f435294ccb47280b0fc5cef71e012a06366d70b97168bf7e2d2538bb826a	reject	1		run
 perf/magma-list-deep-n21	02171f8debec5669fea748aede8b259fde6b0fe21c01189ede6607bfbf040fee	accept	0		run
@@ -175,7 +184,7 @@ perf/magma-list-pair-n21	807917c1709c18097552f77eaf0b6a5db5046c94ef2ade142e51d23
 perf/magma-list-pair-n7	13a7d0d70a304f1bb8d97a174c904deddaf7b6ff2b78b31bd2e7f8acce52b812	accept	0		run
 perf/magma-string-n4	3899987364d9cac5733143c067e6147ce93e53d985f083351f8c749ee6aa974d	accept	0		run
 perf/magma-string-pair-n9	6692a9a5fa17377c95f936e4211292387ce226ce62738a679c0de6b240249fc4	accept	0		run
-perf/many-universe-instances	43d7c9934235b45f39a3e42a20954d8edcbbf82a42c48f867fdc1f8204b79bda	accept	0	new	run
+perf/many-universe-instances	43d7c9934235b45f39a3e42a20954d8edcbbf82a42c48f867fdc1f8204b79bda	accept	0		run
 perf/proj-app-lazy-delta	fc33b04de4a7c864831fa028e4316ce2bd2c140ecd8db2e3f403c141a3a995a6	accept	0		run
 perf/proj-applied-struct	70c3947d252e0d7b2ce30b632ad3a7052a3a7b6a482829cc80701d174c522415	accept	0		run
 perf/proj-applied-struct-arg-bad	42500e586b891aa4de46a14377e6ba408c9b4270ef0571265a1b01b817e01096	reject	1		run
@@ -188,8 +197,8 @@ perf/refute-cheap-first	3e6c10eeb94ca41f75f4dc58a836d846eb0ddf0fe6d56a5654ad5ed0
 perf/refute-cheap-last	efc962df558d257d6717a90ae6c873875da5e2093a0b93397aa5c24cdea23d32	reject	1		run
 perf/repeated-subproblem	41688bdfb8c72a402edb99b422d91127cffcaabed454290430b4ebb21d7814df	accept	0		run
 perf/shared-subterm	8a01c16f05c864697fcb22432ab3518e80019b729fbce9df61747c6762e4d2ed	accept	0		run
-perf/shared-type-let	5f52161b0a83b46f91c97ec046043d5088ec30c2aae6b1099655e6c093f1ef2f	accept	0	new	run
-perf/shared-type-nested	23b362872c949889b6fc140644c5a2685911791ec511674b93cadbdc2a188d88	accept	0	new	run
+perf/shared-type-let	5f52161b0a83b46f91c97ec046043d5088ec30c2aae6b1099655e6c093f1ef2f	accept	0		run
+perf/shared-type-nested	23b362872c949889b6fc140644c5a2685911791ec511674b93cadbdc2a188d88	accept	0		run
 perf/shift-cascade	f1f16c9bc1af0d04a9c45cf5cda6ae79060bd35461d79750c891318ae64b63b3	accept	0		run
 perf/short-circuit-and	edf4498b3cfa6e03708565e485274c199aa0ebf23929e14ecafb599b630402e6	accept	0		run
 perf/short-circuit-and-bad	8bdc24b4170960e4022edca3dd4073bad14e7095253dcbe850331c018e430945	reject	1		run
@@ -508,4 +517,4 @@ tutorial/135_dup_ctor_rec	aad175b58b17b2246b8e59a811cfe3e3901b987c38809d75066723
 tutorial/136_DupConCon	0c2d23a8ac77606d79d8d499a5c02e0123d5063dbce25ae055eb829254feb857	reject	1		run
 tutorial/137_falseFromUnsafe	cd5596a42e44678d36bf9a84bd827e625386d0c977a06b3ae6d407cb606375ed	reject	1		run
 tutorial/138_falseFromPartial	b2e481a9aa7ff3cd2f881fc0a547784d938a0b3f70f11880547cd329f1d8f0ae	reject	1		run
-arena505: 505 tests; with a fixed answer 493: right 492 (accepted 265, rejected 227), declined 1 (bugs/bvar-index-overflow), wrong 0; either answer allowed 12: accepted 2, rejected 10, declined 0; without an answer here 0
+arena514: 514 tests; with a fixed answer 502: right 501 (accepted 268, rejected 233), declined 1 (bugs/bvar-index-overflow), wrong 0; either answer allowed 12: accepted 2, rejected 10, declined 0; without an answer here 0

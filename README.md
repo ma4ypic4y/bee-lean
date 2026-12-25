@@ -39,21 +39,21 @@ Our counts, **not the arena's**. The arena shows time as instructions divided by
 
 | Export | File, MB | Answer | Instructions, billions | The arena's time column, s | Peak memory, MiB | Wall time, s |
 | --- | ---: | --- | ---: | ---: | ---: | ---: |
-| `init-prelude` | 4 | accepted | – | – | 135 | 0.2 |
-| `init` | 397 | accepted | [4.436](results/init.json) | 0.7 | 1,028 | 5.2 |
-| `std` | 699 | accepted | [7.268](results/std.json) | 1.2 | 1,766 | 8.9 |
-| `cslib` | 2,754 | accepted | [26.277](results/cslib.json) | 4.4 | 5,483 | 40.5 |
-| `cedar` | 905 | accepted | – | – | 2,171 | 13.1 |
-| `con-leche` | 735 | accepted | – | – | 2,168 | 17.9 |
-| `reachability` | 19 | accepted | – | – | 710 | 2.2 |
-| `navier-stokes-euler` | 1,560 | accepted | – | – | 3,362 | 28.3 |
-| `mathlib` | 6,745 | accepted | [73.946](results/mathlib.json) | 12.3 | 11,162 | 127.0 |
+| `init-prelude` | 4 | accepted | – | – | 136 | 0.1 |
+| `init` | 397 | accepted | [4.447](results/init.json) | 0.7 | 1,029 | 4.3 |
+| `std` | 699 | accepted | [7.280](results/std.json) | 1.2 | 1,767 | 7.3 |
+| `cslib` | 2,754 | accepted | [26.290](results/cslib.json) | 4.4 | 5,484 | 41.9 |
+| `cedar` | 905 | accepted | – | – | 2,172 | 14.9 |
+| `con-leche` | 735 | accepted | – | – | 2,168 | 18.2 |
+| `reachability` | 19 | accepted | – | – | 710 | 1.9 |
+| `navier-stokes-euler` | 1,560 | accepted | – | – | 3,363 | 28.6 |
+| `mathlib` | 6,745 | accepted | [73.963](results/mathlib.json) | 12.3 | 11,162 | 91.6 |
 
 "Accepted" is the right answer for all of them. The instructions were counted on these sources, built with rustc
 1.99.1 and the profile; each number leads to its raw count. A dash: not counted at this commit.
 The sources are those of this copy: git's number of `src` is
-`815fbc7989c58e863d61f6c375d54760f8510b56`.
-14 comments have other words here than in the sources that were counted (git's number `00f7e8d044e540ac0eeb7f8f0591f6004d4cc180`); the program is the same, byte for byte.
+`c6336ce7346449cbef82fbb0fedec5aadea3eeae`.
+14 comments have other words here than in the sources that were counted (git's number `6782f5feaee0aaed665859f5cc1cf0524c9d256c`); the program is the same, byte for byte.
 Memory and wall time come from runs without the counter, on a shared machine that did other work at the same time
 ([`results/corpora.tsv`](results/corpora.tsv)).
 
@@ -61,18 +61,18 @@ What the profile is worth, on these sources, in billions of instructions:
 
 | Export | rustc 1.99.1, with the profile | rustc 1.99.1, without | rustc 1.100.0, with the profile |
 | --- | ---: | ---: | ---: |
-| `init` | [4.436](results/init.json) | [4.537](results/r99.none.init.json) | [4.442](results/r100.same.init.json) |
-| `std` | [7.268](results/std.json) | [7.405](results/r99.none.std.json) | [7.276](results/r100.same.std.json) |
-| `cslib` | [26.277](results/cslib.json) | [26.683](results/r99.none.cslib.json) | [26.299](results/r100.same.cslib.json) |
-| `mathlib` | [73.946](results/mathlib.json) | [74.668](results/r99.none.mathlib.json) | [73.990](results/r100.same.mathlib.json) |
+| `init` | [4.447](results/init.json) | [4.551](results/r99.none.init.json) | [4.453](results/r100.same.init.json) |
+| `std` | [7.280](results/std.json) | [7.421](results/r99.none.std.json) | [7.289](results/r100.same.std.json) |
+| `cslib` | [26.290](results/cslib.json) | [26.701](results/r99.none.cslib.json) | [26.313](results/r100.same.cslib.json) |
+| `mathlib` | [73.963](results/mathlib.json) | [74.693](results/r99.none.mathlib.json) | [74.010](results/r100.same.mathlib.json) |
 
-**The arena's tests**, all 505 of its build of 2026-12-23 22:08 UTC, run on these sources: 493
-have a fixed answer, and the program gives it on 492, 265 accepted and 227 rejected. It declines one,
+**The arena's tests**, all 514 of its build of 2026-12-24 22:16 UTC, run on these sources: 502
+have a fixed answer, and the program gives it on 501, 268 accepted and 233 rejected. It declines one,
 `bugs/bvar-index-overflow`, a wrong file with more binders inside each other than the program takes. On the other 12
 the arena allows either answer: 2 accepted, 10 rejected. Each test:
 [`results/arena-tests.tsv`](results/arena-tests.tsv).
 
-**Small tests of our own**, run on these sources: the right answer on all 1,781. Raw output:
+**Small tests of our own**, run on these sources: the right answer on all 1,824. Raw output:
 [`results/small-tests.tsv`](results/small-tests.tsv).
 
 <!-- numbers: end -->
@@ -114,10 +114,11 @@ version accepts; every statement in them is true:
 - statements in which Lean meets a number that it refuses to compute because it is too long, at a place where this program
   does not see that Lean would need it. A second look, in Lean's order, ends such a file with exit code 2 when it meets the
   number within 100 steps. That is not always: 34 definitions one behind the other are too many, and in one form 28 are.
-  Nor does it see a number built of small literals alone (`2^(2^(2^5))`), one that stands only in the type of an axiom,
-  of an earlier theorem or of a hypothesis, one that is the value of a `let` in a term that repeats an earlier one, where
-  the same variable had no value, one behind arithmetic so long that the look does not repeat it, one in a part of a structure that
-  the compared projection does not read, or, where a step makes both sides the same, one behind a second recursor or a
+  Nor does it see a number built of small literals alone (`2^(2^(2^5))`), wherever it stands, also in a field of a structure
+  or in the argument that a recursor takes apart beside a variable; one that stands only in the type of an axiom,
+  of an earlier theorem or of a hypothesis, one below a variable in an argument marked `eagerReduce`, one behind arithmetic so
+  long that the look does not repeat it, one in a part
+  of a structure that the compared projection does not read, or, where a step makes both sides the same, one behind a second recursor or a
   second projection. And no look begins once those of a file have done the work that they may do, while the conversion
   checker holds 49.8 million nodes or more, where more than half of the stack is in use, where fewer than 200 of the
   65,534 numbers for open variables are left, or where the two terms take more than 4,096 steps to write out; and a look
@@ -125,27 +126,27 @@ version accepts; every statement in them is true:
 
 The exports in the table are none of these: Lean accepts them. All this is a report about a search, not a proof:
 
-- **Conditions.** There are 196 such conditions, written down one by one, for what each shortcut needs to be right. Each was
+- **Conditions.** There are 198 such conditions, written down one by one, for what each shortcut needs to be right. Each was
   checked against the source by somebody who had not written the code, and names the test that fails when it is broken, or
   says that reading alone holds it. A review from the documents alone asked 16 questions: 13 of them changed the program,
   its audit or its tests.
 - **All of `mathlib` audited.** A second build (`--cfg audit`, see `src/judge.rs`) asks plain rules without
-  shortcuts about every "equal" of a shortcut: in 73,523,965 questions, some of them made up by the
-  audit itself, the plain rules contradicted no answer. On 934 questions of the file, and on 59,506 of those made up,
+  shortcuts about every "equal" of a shortcut: in 73,282,480 questions, some of them made up by the
+  audit itself, the plain rules contradicted no answer. On 948 questions of the file, and on 101,747 of those made up,
   they reached no answer within their limit; they also checked each of the 1,644,011 types and values as a whole (for
   294 of these they reached no answer).
 - **Every copy looked at.** A third build (`--cfg alike_judge`) went through both terms and both contexts, side by side,
-  wherever it did not check a term of `mathlib` again because it is a copy: 7,765,412 times, none wrong. It takes
+  wherever it did not check a term of `mathlib` again because it is a copy: 7,738,758 times, none wrong. It takes
   small terms for copies too, which the program that ships checks again, so this is more than the program itself leaves out.
 - **Machine code.** 25 routines, 5,902 lines, are written by hand in assembly. In the audit of `mathlib` the plain version in Rust
   ran beside them for the check of an application, the comparison of closures, the question whether a pair was asked
   before, the programs for pairs of types and the substitution, and the plain rules were asked about each "equal" of the
   conversion checker's. The rest has comparisons of its own, among them: both readers write the same tables for
   `mathlib`, byte for byte, and the long numbers agree with Python's on 70,126 made-up operations.
-- **Wrong files.** 1,781, of them 1,045 wrong, small files written against single conditions; 3,982,633, of them 2,197,390 wrong,
+- **Wrong files.** 1,824, of them 1,068 wrong, small files written against single conditions; 3,753,944, of them 2,076,042 wrong,
   declarations with random damage against our plain checker; 9,054, in each of four builds, pairs of universe levels; and
   inductive types and exports with random damage judged by four other checkers of the arena: 4,031 the same answer,
-  46 wrong files declined, and 1,433 the same answer, 6 declined. Lean itself was asked about 3,789 inductive
+  46 wrong files declined, and 1,451 the same answer, 4 declined. Lean itself was asked about 3,943 inductive
   types with random damage inside them that this program accepts, and refused none but for a recursor in other words, as above.
 - **Planted errors.** Errors were planted in the source one at a time; where no test noticed, there is now a test, a
   reason, or a line in a list of open places. Two more builds, `tiny` and `narrow`, make tables and fields so small
@@ -167,6 +168,11 @@ All that is counted here was run on these sources.
   - Declined, and Lean's exporter writes such a file when the source says so: an `Eq` declared otherwise than in Lean's
     library, in a file with quotients; an inductive type with an annotation (`mdata`) inside or in front of it in the
     file, which only an export with `--export-mdata` has.
+  - Declined, and real exports have it: a file that declares one of the names Lean's kernel goes by (`Nat.add`,
+    `Nat.succ`, `Bool.true`, `optParam` ..) otherwise than the versions of Lean's library that we hold the terms of, and
+    speaks of it, even where nothing it says depends on the difference. Exports of Lean 4.30 to 4.38 are accepted, as far as
+    asked (not 4.31 and 4.37). Small exports of 4.29.1 may be declined: 11 of the 30 that we asked, those that use
+    `Nat.mod`, `Nat.gcd` and the like; release 1.1.0 accepted all 30. Older versions were not asked: probably the same.
   - Declined, and no export we hold has it: an inductive type in whose text one term stands twice with two names for the
     same binder, or one `let` both as `let` and as `have`, where Lean's answer depends on it; an inductive type with a
     parameter that shows only when its type is reduced; `Quot.ind` in front of `Quot.lift`; a constant with the name of a constructor or recursor that Lean makes for a nested type
@@ -176,8 +182,10 @@ All that is counted here was run on these sources.
     statements about a function whose type hides behind a number that is too long, though Lean gets by without the
     number (two of 862 random ones); a number with a zero in front, or `-0`.
   - Rejected, though Lean accepts it, and not written by the exporter: an inductive block without one of its recursors,
-    or whose lists of types or constructors are in another order than the block, or with a recursor marked unsafe; in a
-    file with number literals a `Nat` whose universe is written in other words (`Sort (max 1 1)`); in format 3.1.0 a
+    or whose lists of types or constructors are in another order than the block, or with a recursor marked unsafe; a
+    declaration that stands in front of one it uses; a file whose first line says format 3.1.0 and whose text is 3.2.0's; a file
+    with a literal whose `Nat` or `String` is not Lean's (its constructors in another order, an axiom, or only a universe written
+    in other words, `Sort (max 1 1)`); in format 3.1.0 a
     projection out of a type with an index.
 - **Time:** one question may take 2,000,000,000 steps of the conversion checker; no clock ends a run.
 

@@ -1,0 +1,123 @@
+{"meta":{"exporter":{"name":"lean4export","version":"3.2.0"},"format":{"version":"3.2.0"},"lean":{"githash":"4b0b4e960f459d46bcc702df65fcda065cba602f","version":"4.38.0-rc1"}}}
+{"in": 1, "str": {"pre": 0, "str": "Eq"}}
+{"in": 2, "str": {"pre": 0, "str": "u_1"}}
+{"in": 3, "str": {"pre": 0, "str": "\u03b1"}}
+{"param": 2, "il": 1}
+{"ie": 0, "sort": 1}
+{"in": 4, "str": {"pre": 0, "str": "a"}}
+{"in": 5, "str": {"pre": 4, "str": "_@"}}
+{"in": 6, "str": {"pre": 5, "str": "_internal"}}
+{"in": 7, "str": {"pre": 6, "str": "_hyg"}}
+{"in": 8, "str": {"pre": 7, "str": "0"}}
+{"ie": 1, "bvar": 0}
+{"ie": 2, "bvar": 1}
+{"ie": 3, "sort": 0}
+{"ie": 4, "forallE": {"name": 8, "type": 2, "body": 3, "binderInfo": "default"}}
+{"ie": 5, "forallE": {"name": 8, "type": 1, "body": 4, "binderInfo": "default"}}
+{"ie": 6, "forallE": {"name": 3, "type": 0, "body": 5, "binderInfo": "implicit"}}
+{"in": 9, "str": {"pre": 1, "str": "refl"}}
+{"ie": 7, "const": {"name": 1, "us": [1]}}
+{"ie": 8, "app": {"fn": 7, "arg": 2}}
+{"ie": 9, "app": {"fn": 8, "arg": 1}}
+{"ie": 10, "app": {"fn": 9, "arg": 1}}
+{"ie": 11, "forallE": {"name": 4, "type": 1, "body": 10, "binderInfo": "default"}}
+{"ie": 12, "forallE": {"name": 3, "type": 0, "body": 11, "binderInfo": "implicit"}}
+{"in": 10, "str": {"pre": 1, "str": "rec"}}
+{"in": 11, "str": {"pre": 0, "str": "u"}}
+{"in": 12, "str": {"pre": 0, "str": "motive"}}
+{"in": 13, "str": {"pre": 0, "str": "t"}}
+{"ie": 13, "bvar": 2}
+{"ie": 14, "app": {"fn": 7, "arg": 13}}
+{"ie": 15, "app": {"fn": 14, "arg": 2}}
+{"ie": 16, "app": {"fn": 15, "arg": 1}}
+{"param": 11, "il": 2}
+{"ie": 17, "sort": 2}
+{"ie": 18, "forallE": {"name": 13, "type": 16, "body": 17, "binderInfo": "default"}}
+{"ie": 19, "forallE": {"name": 8, "type": 2, "body": 18, "binderInfo": "default"}}
+{"in": 14, "str": {"pre": 0, "str": "refl"}}
+{"ie": 20, "app": {"fn": 1, "arg": 2}}
+{"ie": 21, "const": {"name": 9, "us": [1]}}
+{"ie": 22, "app": {"fn": 21, "arg": 13}}
+{"ie": 23, "app": {"fn": 22, "arg": 2}}
+{"ie": 24, "app": {"fn": 20, "arg": 23}}
+{"ie": 25, "bvar": 3}
+{"ie": 26, "bvar": 4}
+{"ie": 27, "app": {"fn": 7, "arg": 26}}
+{"ie": 28, "app": {"fn": 27, "arg": 25}}
+{"ie": 29, "app": {"fn": 28, "arg": 1}}
+{"ie": 30, "app": {"fn": 25, "arg": 2}}
+{"ie": 31, "app": {"fn": 30, "arg": 1}}
+{"ie": 32, "forallE": {"name": 13, "type": 29, "body": 31, "binderInfo": "default"}}
+{"ie": 33, "forallE": {"name": 8, "type": 25, "body": 32, "binderInfo": "implicit"}}
+{"ie": 34, "forallE": {"name": 14, "type": 24, "body": 33, "binderInfo": "default"}}
+{"ie": 35, "forallE": {"name": 12, "type": 19, "body": 34, "binderInfo": "implicit"}}
+{"ie": 36, "forallE": {"name": 8, "type": 1, "body": 35, "binderInfo": "implicit"}}
+{"ie": 37, "forallE": {"name": 3, "type": 0, "body": 36, "binderInfo": "implicit"}}
+{"ie": 38, "lam": {"name": 14, "type": 24, "body": 1, "binderInfo": "default"}}
+{"ie": 39, "lam": {"name": 12, "type": 19, "body": 38, "binderInfo": "default"}}
+{"ie": 40, "lam": {"name": 8, "type": 1, "body": 39, "binderInfo": "default"}}
+{"ie": 41, "lam": {"name": 3, "type": 0, "body": 40, "binderInfo": "implicit"}}
+{"inductive": {"types": [{"name": 1, "levelParams": [2], "type": 6, "numParams": 2, "numIndices": 1, "all": [1], "ctors": [9], "numNested": 0, "isRec": false, "isUnsafe": false, "isImpredicative": false, "isK": true, "hasProjections": false, "hasEta": false, "hasLargeElim": true}], "ctors": [{"name": 9, "levelParams": [2], "type": 12, "induct": 1, "cidx": 0, "numParams": 2, "numFields": 0, "isUnsafe": false}], "recs": [{"name": 10, "levelParams": [11, 2], "type": 37, "all": [1], "numParams": 2, "numIndices": 1, "numMotives": 1, "numMinors": 1, "rules": [{"ctor": 9, "nfields": 0, "rhs": 41}], "k": true, "isUnsafe": false}]}}
+{"in": 15, "str": {"pre": 0, "str": "Nat"}}
+{"succ": 0, "il": 3}
+{"ie": 42, "sort": 3}
+{"in": 16, "str": {"pre": 15, "str": "zero"}}
+{"in": 17, "str": {"pre": 15, "str": "succ"}}
+{"ie": 43, "const": {"name": 15, "us": []}}
+{"in": 18, "str": {"pre": 0, "str": "n"}}
+{"ie": 44, "forallE": {"name": 18, "type": 43, "body": 43, "binderInfo": "default"}}
+{"in": 19, "str": {"pre": 15, "str": "rec"}}
+{"ie": 45, "forallE": {"name": 13, "type": 43, "body": 17, "binderInfo": "default"}}
+{"in": 20, "str": {"pre": 0, "str": "zero"}}
+{"ie": 46, "const": {"name": 16, "us": []}}
+{"ie": 47, "app": {"fn": 1, "arg": 46}}
+{"in": 21, "str": {"pre": 0, "str": "succ"}}
+{"in": 22, "str": {"pre": 0, "str": "n_ih"}}
+{"ie": 48, "app": {"fn": 13, "arg": 1}}
+{"ie": 49, "const": {"name": 17, "us": []}}
+{"ie": 50, "app": {"fn": 49, "arg": 2}}
+{"ie": 51, "app": {"fn": 25, "arg": 50}}
+{"ie": 52, "forallE": {"name": 22, "type": 48, "body": 51, "binderInfo": "default"}}
+{"ie": 53, "forallE": {"name": 18, "type": 43, "body": 52, "binderInfo": "default"}}
+{"ie": 54, "app": {"fn": 25, "arg": 1}}
+{"ie": 55, "forallE": {"name": 13, "type": 43, "body": 54, "binderInfo": "default"}}
+{"ie": 56, "forallE": {"name": 21, "type": 53, "body": 55, "binderInfo": "default"}}
+{"ie": 57, "forallE": {"name": 20, "type": 47, "body": 56, "binderInfo": "default"}}
+{"ie": 58, "forallE": {"name": 12, "type": 45, "body": 57, "binderInfo": "implicit"}}
+{"ie": 59, "lam": {"name": 21, "type": 53, "body": 2, "binderInfo": "default"}}
+{"ie": 60, "lam": {"name": 20, "type": 47, "body": 59, "binderInfo": "default"}}
+{"ie": 61, "lam": {"name": 12, "type": 45, "body": 60, "binderInfo": "default"}}
+{"ie": 62, "app": {"fn": 2, "arg": 1}}
+{"ie": 63, "const": {"name": 19, "us": [2]}}
+{"ie": 64, "app": {"fn": 63, "arg": 25}}
+{"ie": 65, "app": {"fn": 64, "arg": 13}}
+{"ie": 66, "app": {"fn": 65, "arg": 2}}
+{"ie": 67, "app": {"fn": 66, "arg": 1}}
+{"ie": 68, "app": {"fn": 62, "arg": 67}}
+{"ie": 69, "lam": {"name": 18, "type": 43, "body": 68, "binderInfo": "default"}}
+{"ie": 70, "lam": {"name": 21, "type": 53, "body": 69, "binderInfo": "default"}}
+{"ie": 71, "lam": {"name": 20, "type": 47, "body": 70, "binderInfo": "default"}}
+{"ie": 72, "lam": {"name": 12, "type": 45, "body": 71, "binderInfo": "default"}}
+{"inductive": {"types": [{"name": 15, "levelParams": [], "type": 42, "numParams": 0, "numIndices": 0, "all": [15], "ctors": [16, 17], "numNested": 0, "isRec": true, "isUnsafe": false, "isImpredicative": false, "isK": false, "hasProjections": false, "hasEta": false, "hasLargeElim": true}], "ctors": [{"name": 16, "levelParams": [], "type": 43, "induct": 15, "cidx": 0, "numParams": 0, "numFields": 0, "isUnsafe": false}, {"name": 17, "levelParams": [], "type": 44, "induct": 15, "cidx": 1, "numParams": 0, "numFields": 1, "isUnsafe": false}], "recs": [{"name": 19, "levelParams": [11], "type": 58, "all": [15], "numParams": 0, "numIndices": 0, "numMotives": 1, "numMinors": 2, "rules": [{"ctor": 16, "nfields": 0, "rhs": 61}, {"ctor": 17, "nfields": 1, "rhs": 72}], "k": false, "isUnsafe": false}]}}
+{"in": 23, "str": {"pre": 0, "str": "op"}}
+{"in": 24, "str": {"pre": 0, "str": "_"}}
+{"ie": 73, "forallE": {"name": 24, "type": 43, "body": 43, "binderInfo": "default"}}
+{"ie": 74, "forallE": {"name": 24, "type": 43, "body": 73, "binderInfo": "default"}}
+{"in": 25, "str": {"pre": 0, "str": "x"}}
+{"in": 26, "str": {"pre": 0, "str": "y"}}
+{"ie": 75, "lam": {"name": 26, "type": 43, "body": 50, "binderInfo": "default"}}
+{"ie": 76, "lam": {"name": 25, "type": 43, "body": 75, "binderInfo": "default"}}
+{"def": {"name": 23, "levelParams": [], "type": 74, "value": 76, "hints": {"regular": 1}, "safety": "safe", "all": [23]}}
+{"in": 27, "str": {"pre": 0, "str": "k"}}
+{"ie": 77, "const": {"name": 1, "us": [3]}}
+{"ie": 78, "app": {"fn": 77, "arg": 73}}
+{"ie": 79, "const": {"name": 23, "us": []}}
+{"ie": 80, "app": {"fn": 79, "arg": 1}}
+{"ie": 81, "app": {"fn": 78, "arg": 80}}
+{"ie": 82, "app": {"fn": 81, "arg": 75}}
+{"ie": 83, "forallE": {"name": 27, "type": 43, "body": 82, "binderInfo": "default"}}
+{"ie": 84, "const": {"name": 9, "us": [3]}}
+{"ie": 85, "app": {"fn": 84, "arg": 73}}
+{"ie": 86, "app": {"fn": 85, "arg": 75}}
+{"ie": 87, "lam": {"name": 27, "type": 43, "body": 86, "binderInfo": "default"}}
+{"thm": {"name": 13, "levelParams": [], "type": 83, "value": 87, "all": [13]}}

@@ -137,11 +137,13 @@ impl Kernel {
     }
     pub fn add_axiom(&mut self, name: NameId, uparams: Vec<NameId>, ty: ExprId) -> R<()> {
         let (up, _) = self.statement(name, &uparams, ty)?;
+        self.asks(&[ty]);
         self.env.add(Decl { name, uparams, ty, kind: Kind::Axiom }, up)
     }
     pub fn add_def(&mut self, name: NameId, uparams: Vec<NameId>, ty: ExprId, value: ExprId, hint: Hint) -> R<()> {
         let (up, _) = self.statement(name, &uparams, ty)?;
         self.check_value(value, up, ty)?;
+        self.asks(&[ty, value]);
         self.env.add(Decl { name, uparams, ty, kind: Kind::Def { value, hint } }, up)
     }
     /// The type must be a proposition.
@@ -151,11 +153,13 @@ impl Kernel {
             return reject("the type of a theorem is not a proposition");
         }
         self.check_value(value, up, ty)?;
+        self.asks(&[ty, value]);
         self.env.add(Decl { name, uparams, ty, kind: Kind::Thm }, up)
     }
     pub fn add_opaque(&mut self, name: NameId, uparams: Vec<NameId>, ty: ExprId, value: ExprId) -> R<()> {
         let (up, _) = self.statement(name, &uparams, ty)?;
         self.check_value(value, up, ty)?;
+        self.asks(&[ty, value]);
         self.env.add(Decl { name, uparams, ty, kind: Kind::Opaque }, up)
     }
 

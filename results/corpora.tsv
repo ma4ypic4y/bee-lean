@@ -1,12 +1,12 @@
 # the sources of this tree
-# binary sha256 394c9483bc437e81a0fd17bb67e5d60e42844cc4134252c4cc25b40b01ab1f39
+# binary sha256 526a97c166e55e061bc2df8e45389a227e4431eede134f80979a59eb12b8e79c
 # file	exit	wall_s	rss_mb
-init-prelude	0	0.16	135.26
-init	0	5.19	1028.13
-std	0	8.90	1765.93
-cslib	0	40.51	5483.22
-cedar	0	13.12	2171.44
-con-leche	0	17.91	2167.60
-reachability	0	2.18	709.74
-navier-stokes-euler	0	28.26	3362.03
-mathlib	0	127.04	11162.03
+init-prelude	0	0.15	135.83
+init	0	4.32	1029.31
+std	0	7.26	1766.64
+cslib	0	41.87	5484.20
+cedar	0	14.92	2171.89
+con-leche	0	18.21	2167.57
+reachability	0	1.90	710.01
+navier-stokes-euler	0	28.65	3362.83
+mathlib	0	91.59	11162.45

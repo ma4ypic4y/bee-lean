@@ -287,7 +287,7 @@ impl Kernel {
                     || hr.a != r.a
                     || s.kind != K_IND
                     || !may
-                    || s.ind == 0
+                    || s.nm == 0
                     || k != s.np as usize
                     || r.b >= inf(s.ind).nf as u32
                 {
@@ -441,7 +441,7 @@ impl Kernel {
             let i = inf(h.a);
             let c = inf(i.ind);
             let k = nargs(w);
-            if i.ind == 0 || c.kind != K_CTOR || k != c.np as usize {
+            if i.nm == 0 || c.kind != K_CTOR || k != c.np as usize {
                 return false;
             }
             let cn = self.mk_const(i.ind, h.b);

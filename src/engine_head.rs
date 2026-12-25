@@ -1381,7 +1381,7 @@ impl Kernel {
         }
         let ctor = inf(ind).ind;
         let (np, k) = (inf(ctor).np as usize, nargs(t));
-        if ctor == 0 || inf(ctor).nf != 0 || k < np {
+        if inf(ind).nm == 0 || inf(ctor).nf != 0 || k < np {
             return 0;
         }
         let mut c = self.mk_const(ctor, h.b);

@@ -765,40 +765,17 @@ impl Kernel {
         Some((c.induct, c.num_params, c.num_fields, args))
     }
 
-    fn induct_has_eta(&mut self, ty: ExprId) -> R<bool> {
-        let t = self.whnf(ty)?;
-        let (h, args) = self.spine(t);
-        let Node::Const(n, _) = self.node(h) else {
-            return Ok(false);
-        };
-        let Some(ind) = self.env.induct(n) else {
-            return Ok(false);
-        };
-        Ok(ind.flags.has_eta && args.len() == ind.num_params as usize)
-    }
-
+    /// Rule 12 for a constructor of a type with eta that lacks fields, and perhaps parameters: the type of the next argument.
     fn partial_side(&mut self, e: ExprId) -> R<Option<ExprId>> {
         let (h, args) = self.spine(e);
         let Node::Const(n, _) = self.node(h) else {
             return Ok(None);
         };
-        let mut is_ctor = false;
-        if let Some(c) = self.env.ctor(n) {
-            if let Some(ind) = self.env.induct(c.induct) {
-                if ind.flags.has_eta && (args.len() as u32) < c.num_params + c.num_fields {
-                    is_ctor = true;
-                }
-            }
-        }
-        let mut is_rec = false;
-        let mut rec_k = false;
-        if let Some(rec) = self.env.rec(n) {
-            if args.len() == rec.major_idx() {
-                is_rec = true;
-                rec_k = rec.k;
-            }
-        }
-        if !is_ctor && !is_rec {
+        let Some(c) = self.env.ctor(n) else {
+            return Ok(None);
+        };
+        let lacks = (args.len() as u32) < c.num_params + c.num_fields;
+        if !lacks || !self.env.induct(c.induct).is_some_and(|i| i.flags.has_eta) {
             return Ok(None);
         }
         let ty = self.infer(e, false)?;
@@ -806,12 +783,51 @@ impl Kernel {
         let Node::Pi(dom, _) = self.node(ty) else {
             return Ok(None);
         };
-        if is_rec && !is_ctor && !rec_k {
-            if !self.induct_has_eta(dom)? {
-                return Ok(None);
-            }
-        }
         Ok(Some(dom))
+    }
+    /// Rule 12 for a recursor of a type with K or eta that lacks its major premise, and perhaps indices, minor premises,
+    /// motives and parameters in front of it: `fun missing => what it reduces to`. None when it does not reduce on new
+    /// variables: then the missing arguments say nothing, and a bare recursor would be opened again below them for ever.
+    fn partial_rec(&mut self, e: ExprId) -> R<Option<ExprId>> {
+        let (h, mut args) = self.spine(e);
+        let Node::Const(n, _) = self.node(h) else {
+            return Ok(None);
+        };
+        let Some(rec) = self.env.rec(n) else {
+            return Ok(None);
+        };
+        let (major, k, of) = (rec.major_idx(), rec.k, rec.major);
+        if args.len() > major || !k && !self.env.induct(of).is_some_and(|i| i.flags.has_eta) {
+            return Ok(None);
+        }
+        let ty = self.infer(e, false)?;
+        let had = args.len();
+        let r = self.reduct_on_variables(h, &mut args, ty, major);
+        let r = match r {
+            Ok(Some((f, rest))) => {
+                let b = self.mk_apps(f, &rest);
+                Ok(Some(self.bind(&args[had..], b, false)))
+            }
+            Ok(None) => Ok(None),
+            Err(x) => Err(x),
+        };
+        self.close((args.len() - had) as u32);
+        r
+    }
+    /// The recursor `h` on `args` and new variables up to its major premise, one step on. `ty` is the type of `h args`. The
+    /// variables stay open; they stand behind the arguments that were there.
+    #[allow(clippy::type_complexity)]
+    fn reduct_on_variables(&mut self, h: ExprId, args: &mut Vec<ExprId>, mut ty: ExprId, major: usize) -> R<Option<(ExprId, Vec<ExprId>)>> {
+        while args.len() <= major {
+            ty = self.whnf(ty)?;
+            let Node::Pi(dom, rest) = self.node(ty) else {
+                return Ok(None);
+            };
+            let x = self.open(dom);
+            args.push(x);
+            ty = self.instantiate(rest, x);
+        }
+        self.reduce_rec(h, args, false)
     }
 
     /// Any two terms of type `ty` are equal: see KERNEL.md, "Unit-like types".
@@ -1227,6 +1243,20 @@ impl Kernel {
                 }
             }
         }
+        // 12, a recursor that lacks its major premise: here, where Lean's kernel asks it
+        if !a_lam && !b_lam {
+            let l = match self.partial_rec(a)? {
+                Some(l) => Some((l, b)),
+                None => self.partial_rec(b)?.map(|l| (l, a)),
+            };
+            if let Some((l, other)) = l {
+                match self.def_eq_core(other, l)? {
+                    Out::Yes => return Ok(self.yes(a, b)),
+                    Out::No => {}
+                    Out::Exceeded => return Ok(Out::Exceeded),
+                }
+            }
+        }
         // 11
         if let Some((s, np, nf, args)) = self.full_ctor_app(a) {
             let ta = self.infer(a, false)?;
@@ -1279,7 +1309,7 @@ impl Kernel {
                 Out::Exceeded => return Ok(Out::Exceeded),
             }
         }
-        // 12
+        // 12, a constructor that lacks fields
         let ps = match self.partial_side(a)? {
             Some(d) => Some((d, b)),
             None => match self.partial_side(b)? {
@@ -1326,7 +1356,10 @@ impl Kernel {
             let (lit, other) = if a_lit { (a, b) } else { (b, a) };
             let h = self.head(other);
             let is_ctor_app = matches!(self.node(h), Node::Const(n, _) if self.env.ctor(n).is_some());
-            if is_ctor_app {
+            // two successors were compared in 6a: a number over 0 meets `Nat.zero` here. Written as `Nat.succ ..` it would be computed
+            // again, and asked again, for ever
+            let over = matches!(self.node(lit), Node::NatLit(_)) && self.nat_value(lit).is_some_and(|v| !v.is_zero());
+            if is_ctor_app && !over {
                 if let Some(c) = self.lit_to_ctor(lit)? {
                     match self.def_eq_core(c, other)? {
                         Out::Yes => return Ok(self.yes(a, b)),
