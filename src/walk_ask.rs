@@ -76,7 +76,7 @@ impl Asking {
         // not wide: the range is at most 64 and the mask exact, so each bit is a variable of x's node; a closure's
         // environment has them all
         #[cfg(audit)]
-        if r.range as u32 > v.len {
+        if r.extent() > v.len {
             limit("AUDIT: a variable outside its environment")
         }
         *beside = if r.flags & F_LP != 0 { (v.ls as u64) << 1 | 1 } else { 1 };
@@ -229,8 +229,8 @@ const _: () = assert!(std::mem::size_of::<Chain>() == 8 && WORDS == 16 && STRIDE
 /// the convention is the caller's, no register is saved here (the push and pop of the old `lke_ask` are gone; the
 /// caller's frame already saves what it uses). rbx and rbp cannot be named in `asm!`: they are not touched (condition
 /// 7: rbx and rbp as the caller had them; rdi and rdx are read only). rdi the kernel, r8 nodes, r11 slots (the
-/// environments and the chain lie behind them), r9 words so far, r15 their hash, r10 the highest position read << 32,
-/// + 1 where the word itself does not show it (0: none, or position 0 in a slot), rcx the masks of the open nodes read
+/// environments and the chain lie behind them), r9 words so far, r15 their hash, r10 the highest position read
+/// shifted left by 32 plus 1 (0: none), rcx the masks of the open nodes read
 /// in the whole context, or-ed together: the lowest bit of all is the highest position of all. The key lies at KEY, a
 /// fixed address; behind its words, where nothing is compared, word 17 holds the whole context's environment (its high
 /// half: which side is read in an environment) and word 18 the nodes named, or-ed together. rsi x, then the word in
@@ -278,12 +278,13 @@ pub(super) unsafe fn lke_ask(k: *mut Kernel, x: u64, y: u64) -> usize {
     or dword ptr [{key} + 144], eax
     or dword ptr [{key} + 140], 1 << \side
     # condition 1: the levels an environment puts in (`ls`) for a node with F_LP
-    xor esi, esi
     test byte ptr [r8 + rax*8 + {o_flags}], {f_lp}
-    cmovnz esi, dword ptr [r11 + r13*8 + {envs} + {o_ls}]
+    jz .Lask_no_ls\@
+    mov esi, [r11 + r13*8 + {envs} + {o_ls}]
     shl rsi, 32
-    or rsi, rax
-    mov qword ptr [{key} + 8*\side], rsi
+    or rax, rsi
+.Lask_no_ls\@:
+    mov qword ptr [{key} + 8*\side], rax
     mov r14d, [r11 + r13*8 + {envs} + {o_off}]
     add r14d, [r11 + r13*8 + {envs} + {o_len}]
     lea r13, [r11 + r14*8 - 8]
@@ -327,6 +328,9 @@ pub(super) unsafe fn lke_ask(k: *mut Kernel, x: u64, y: u64) -> usize {
     # a variable: its position as it is, the highest wins (condition 2)
     cmp rsi, r10
     cmova r10, rsi
+    # Distinguish a reference to position zero from no reference.
+    # This bit belongs to the running maximum only, not to the key.
+    or r10, 1
 .Lask_put2\@:
     mov qword ptr [{key} + r9*8], rsi
     crc32 r15, rsi
@@ -393,21 +397,24 @@ pub(super) unsafe fn lke_ask(k: *mut Kernel, x: u64, y: u64) -> usize {
     mov qword ptr [{key} + 136], rax
     LKE_ASK_HALF rsi, esi, 0
     LKE_ASK_HALF rdx, edx, 1
+    # Decode the maximum: position p becomes p, no position becomes -1.
+    # Reject an out-of-range position before the signed conversion.
     test r10, r10
-    jz 20f
-    shr r10, 32
-    # condition 2: the highest position of the masks in rcx, one tzcnt for all of them
+    js 27f
+    dec r10
+    sar r10, 32
     tzcnt rax, rcx
     jc 21f
-    mov r14d, dword ptr [{key} + 136]
-    shr r14, 1
+    mov r14, [rdi + {len}]
     sub r14, rax
-    sub r14, 2
+    jbe 27f
+    dec r14
     cmp r14, r10
-    cmova r10, r14
+    cmovg r10, r14
 21:
+    # -1 reads the reserved NO_CELL just before CHAIN_AT.
     cmp r10, [rdi + {len}]
-    jae 27f
+    jge 27f
     mov eax, [r11 + r10*4 + {chain}]
 22:
     cmp dword ptr [{key} + 144], 0
@@ -433,35 +440,18 @@ pub(super) unsafe fn lke_ask(k: *mut Kernel, x: u64, y: u64) -> usize {
     jnz 25f
     cmp r9d, 4
     jbe 24f
-    shl r9d, 3
-    mov r13d, 32
-2:  vmovdqu ymm0, ymmword ptr [{key} + r13]
-    vpxor ymm0, ymm0, [rax + r13]
+    # Remaining full vectors, up through the one containing word n-1.
+    .irp w, 4,8,12
+    vmovdqa ymm0, ymmword ptr [{key} + 8*\w]
+    vpxor ymm0, ymm0, [rax + 8*\w]
     vptest ymm0, ymm0
     jnz 25f
-    add r13d, 32
-    cmp r13d, r9d
-    jb 2b
+    .if \w < 12
+    cmp r9d, \w + 4
+    jbe 24f
+    .endif
+    .endr
     jmp 24f
-    # no variable, or position 0 as the word 0 of a slot, or a mask at position 0 (condition 2)
-20:
-    test rcx, rcx
-    jz 28f
-    tzcnt rax, rcx
-    mov r10d, dword ptr [{key} + 136]
-    shr r10, 1
-    sub r10, rax
-    sub r10, 2
-    jmp 21b
-28:
-    mov eax, [r11 + {chain} - 4]
-    mov r13d, {head}
-2:  cmp r13, r9
-    jae 22b
-    inc r13
-    cmp qword ptr [{key} + r13*8 - 8], 0
-    jne 2b
-    jmp 21b
     # condition 4: a node of the engine is named
 26:
     mov r13d, [rdi + {era}]

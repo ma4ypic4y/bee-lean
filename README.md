@@ -31,7 +31,59 @@ trained on two exports made with lean4export from Lean 4.38.0-rc1 itself, of the
 only declarations whose name no test file of the arena declares: at most 19,214 of 223,497 in `Lean` and 7,807 of
 139,001 in Lake. A compiler that cannot use it builds without it.
 
-## Results
+## Checking this branch
+
+For deeply nested binders the checker reconstructs an exact span when the
+16-bit field saturates. For a partially applied recursor it now introduces
+the missing arguments through the major premise, checks their domains, and
+requires both a reduction and equality of the resulting terms.
+
+Run these after the build. The last command needs the unmodified
+`other/rec-k-partial-eta.ndjson` input from the [Arena suite](https://arena.lean-lang.org/).
+
+```sh
+tests/run.sh
+python3 tests/deep_binders.py
+python3 tests/input_independence.py
+python3 tests/partial_rec.py /path/to/rec-k-partial-eta.ndjson ./run
+```
+
+On the [Arena inputs at 933727a8](https://github.com/leanprover/lean-kernel-arena/tree/933727a80eb6ea4bc733122b8e2f4f34bb61100d),
+the release build rejected all 234 invalid inputs, accepted all 268 valid
+inputs and returned a verdict for each of the 12 cases allowing either
+answer. The 1,781 repository fixtures had identical exit codes on this
+branch, its audit build and the 1.1.0 baseline. That includes one malformed
+input declined by all three.
+
+### Local comparison on Mathlib
+
+Both revisions used `bash build.sh`, the same rustc 1.99.1 toolchain and
+the existing profile. The same QEMU user-mode x86-64 instruction counter
+measured the complete process with the same input. Its SHA-256 is
+`69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`.
+
+| Revision | Guest instructions | Instructions / 6 billion | Peak QEMU RSS |
+| --- | ---: | ---: | ---: |
+| `7dba70b` | 73,957,390,005 | 12.326 s | 11.32 GiB |
+| This branch | 69,637,702,448 | 11.606 s | 14.72 GiB |
+
+The instruction count fell by 5.84%. Peak emulator RSS changed by
++29.99%. The seconds column uses the Arena conversion. Native elapsed
+time and native memory usage require a separate measurement. The official
+Arena score is determined by its own run.
+
+### Cache and validation boundaries
+
+A cached shape identifies an exact structural key. Equality still requires
+matching level substitutions and all referenced slots in rank order.
+Unknown shapes and wide masks take the ordinary path. The limit for
+additional arithmetic checks follows the lifetime of the engine cache.
+The executable, input reader and checker run in a single measured process.
+
+## Historical results for 1.1.0
+
+The generated section below is unchanged from 1.1.0. References to the
+sources and counts in that section refer to the 1.1.0 tree.
 
 Our counts, **not the arena's**. The arena shows time as instructions divided by 6,000,000,000 a second.
 
@@ -119,11 +171,13 @@ version accepts; every statement in them is true:
   the same variable had no value, one behind arithmetic so long that the look does not repeat it, one in a part of a structure that
   the compared projection does not read, or, where a step makes both sides the same, one behind a second recursor or a
   second projection. And no look begins once those of a file have done the work that they may do, while the conversion
-  checker holds 49.8 million nodes or more, where more than half of the stack is in use, where fewer than 200 of the
+  checker holds 119,777,216 nodes or more, where more than half of the stack is in use, where fewer than 200 of the
   65,534 numbers for open variables are left, or where the two terms take more than 4,096 steps to write out; and a look
   that has made 65,536 nodes ends without a word.
 
-The exports in the table are none of these: Lean accepts them. All this is a report about a search, not a proof:
+### Historical audit of 1.1.0
+
+The following evidence comes from the original release. This branch has its own release run on Mathlib. The full Mathlib audit below has not been repeated for this branch.
 
 - **Conditions.** There are 196 such conditions, written down one by one, for what each shortcut needs to be right. Each was
   checked against the source by somebody who had not written the code, and names the test that fails when it is broken, or
@@ -152,16 +206,18 @@ The exports in the table are none of these: Lean accepts them. All this is a rep
   that they are full all the time.
 - **Right files** beyond the arena's: `Init` of Lean 4.34.1, and `Lean` and Lake of Lean 4.38.0-rc1 are accepted.
 
-All that is counted here was run on these sources.
+The audit figures above refer to the 1.1.0 source tree. The checks for this branch are listed under [Checking this branch](#checking-this-branch).
 
 ## Limits
 
+- **Deep expressions** can require recomputing a saturated binder span. A traversal is limited to 2²⁰ distinct node/depth pairs. The process has a budget of 2²⁴ charged visits across such traversals. Exhaustion produces exit 2.
+
 - **Processor:** x86-64 with AVX2, BMI2 and ADX. The program asks the processor first and declines if one is missing.
-- **Memory:** tables lie in reserved address ranges, 146.5 GB of them; where a system forbids that (`ulimit -v`, `vm.overcommit_memory=2`), the
+- **Memory:** tables use large reserved virtual address ranges. Where a system forbids that (`ulimit -v`, `vm.overcommit_memory=2`), the
   program declines. Each table has a page behind it that nobody may touch, so a step past an end stops the program.
 - **It declines a file** that has unsafe or partial declarations, another format than 3.1.0 or 3.2.0, a number that Lean
   refuses to compute (a result of more than 2^24 words, which is 128 MB, or an exponent or a shift of 2^32 and more), or
-  that fills a table: 65,535 binders inside each other, 2^26 names, JSON nested more than 4,096 deep, more than 3 GB of
+  that fills a table: 131,072 nested context entries, 2^26 names, JSON nested more than 4,096 deep, more than 3 GB of
   stack, or a basic operation of its own computed with long numbers until after 1 GB of them.
 - **Files that Lean accepts and this program does not**, as far as we know:
   - Declined, and Lean's exporter writes such a file when the source says so: an `Eq` declared otherwise than in Lean's

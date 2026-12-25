@@ -44,7 +44,7 @@ impl std::hash::Hasher for LevelHasher {
 const IDS_MAX: usize = if cfg!(tiny) { 1 << 15 } else { 1 << 26 };
 const NONE: u32 = u32::MAX;
 /// A direct-mapped memo from two ids to one. The whole key is kept; key 0 never occurs (s = 0 is answered before).
-pub const LIST_BITS: u32 = Memo2::<16>::B;
+pub const LIST_BITS: u32 = Memo2::<19>::B;
 struct Memo2<const BITS: u32>(Box<[(u64, u32)]>);
 impl<const BITS: u32> Memo2<BITS> {
     /// `--cfg tiny`: entries push each other out all the time
@@ -263,9 +263,9 @@ pub struct Levels {
     subs: Vec<(u32, LevelsId)>, // substitutions; 0: the identity
     subs_table: Index,
     /// in front of `subs_table`, by (list + 1, params); `sub_level`, `sub_list` by (level or list, substitution)
-    sub_memo: Memo2<14>,
-    level_memo: Memo2<16>,
-    list_memo: Memo2<16>,
+    sub_memo: Memo2<16>,
+    level_memo: Memo2<18>,
+    list_memo: Memo2<19>,
     room: Room,
 }
 
@@ -1794,7 +1794,10 @@ mod tests {
             let from: Vec<LevelId> = if rng.below(4) == 0 {
                 ps.iter().map(|&p| lv.mk(LNode::Param(p))).collect()
             } else {
-                (0..k).map(|_| gen_level(&mut lv, &mut rng, 3, &names)).collect()
+                // A constant substitution must cover every parameter of
+                // the source. Its values can still use arbitrary names.
+                // Missing names are checked in their own child processes.
+                (0..k).map(|_| gen_level(&mut lv, &mut rng, 3, &ps)).collect()
             };
             twice += (0..n).any(|i| ps[..i].contains(&ps[i])) as u32;
             let (ls, l) = (lv.mk_list(&to), lv.mk_list(&from));
@@ -1909,6 +1912,7 @@ mod tests {
             (vec![U], 1, vec![M(U, V)]),
             (vec![U], 1, vec![M(V, U)]),
             (vec![U, U], 2, vec![P(V)]),
+            (vec![W, 4, W], 3, vec![P(W), P(5)]),
             (vec![U, V], 1, vec![P(V)]),
             (vec![U, V], 1, vec![P(U), P(V)]), // the names themselves, each once and in order
             (vec![U, V], 1, vec![S(V), P(U)]),

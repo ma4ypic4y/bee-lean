@@ -123,7 +123,6 @@ unsafe fn open_front() {
         (addr_of_mut!(CACHE) as *mut u8).add(at).cast::<u64>().write_unaligned(LKE_PAIR_WAYS[way])
     };
     to(0, 4);
-    to(0xffff_ffcfu32 as i32, 5);
     to(0xffff_ff9fu32 as i32, 6);
     to(0xffff_ffdfu32 as i32, 6);
     to(0xffff_ffafu32 as i32, 7);
@@ -163,7 +162,7 @@ static mut SUCC_M: Al<[SuccPlace; SUCCP]> = Al([SuccPlace { l: 0, su: 0 }; SUCCP
 /// reads it by its address.
 pub static mut BEGUN: u32 = 0;
 /// The file's node for variable i; 0: there is none yet.
-pub const BVS: usize = 1 << 17;
+pub const BVS: usize = 1 << 18;
 pub static mut BV: Al<[u32; BVS]> = Al([0; BVS]);
 
 /// The head of a general program. Its layers lie in front of it, 8 bytes each, the last one next to it. Behind it: `S`, `K`, `C`, `O` blocks, level operations, level blocks, lifted terms.

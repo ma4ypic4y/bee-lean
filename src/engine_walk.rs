@@ -12,7 +12,7 @@ use std::arch::x86_64::*;
 const BINDERS: u32 = if cfg!(tiny) { 33_000 } else { u32::MAX };
 
 /// Closures of this much work without local binders are built and compared as nodes; smaller ones are walked.
-const BUILD: u8 = 8;
+const BUILD: u8 = 1;
 /// No environment is made for an unfolding when the slots are used up to here.
 const SOFT: u32 = 1 << 25;
 #[inline(always)]
@@ -38,7 +38,7 @@ impl Kernel {
                 x = Cl { n, e, k: 0 };
                 continue;
             }
-            if r.range as u32 <= x.k && (x.e == 0 || r.flags & F_LP == 0 || els(x.e) == 0) {
+            if r.bound_by(x.k) && (x.e == 0 || r.flags & F_LP == 0 || els(x.e) == 0) {
                 x.e = 0;
                 if r.range == 0 {
                     x.k = 0;
@@ -264,6 +264,25 @@ impl Kernel {
             // on either side there is nothing to build, and two binders have to be walked here, for `e_conv` would send
             // them back.
             if x.e | y.e != 0 && wx.max(wy) >= BUILD {
+                // Both sides are normalized, with no local binder. A shared
+                // node reads only its loose variables and level parameters.
+                // Compare exact (node, environment) pairs before building.
+                if x.n == y.n {
+                    let r = nd(x.n);
+                    if r.flags & F_WIDE == 0 && (r.flags & F_LP == 0 || els(x.e) == els(y.e)) {
+                        let mut m = r.mask;
+                        while m != 0 {
+                            let i = m.trailing_zeros();
+                            if entry(x.e, i) != entry(y.e, i) {
+                                break;
+                            }
+                            m &= m - 1;
+                        }
+                        if m == 0 {
+                            return true;
+                        }
+                    }
+                }
                 return self.cw_build(x, y);
             }
         }

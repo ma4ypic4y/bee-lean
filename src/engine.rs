@@ -46,12 +46,14 @@ impl Clo {
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub struct IMemo {
+    // Node ids are multiples of NU. Bit 0 marks abstraction only in
+    // this cache key, never in the node sent to the engine.
     pub n: u32,
     pub dls: u32,
     pub e: [u32; 4],
     pub r: u32,
-    pub kind: u32, // 0 instantiation, 1 abstraction
 }
+const _: () = assert!(crate::heap::NU & 1 == 0 && std::mem::size_of::<IMemo>() == 28);
 /// The constants the engine makes itself and the names of the operations. A name is NO_NAME, a node 0, as long as the
 /// prelude has not verified it: then nothing in a file can match it. Nodes: made again when the engine's nodes are
 /// dropped.
@@ -97,10 +99,10 @@ const fn bits(b: u32, tiny: u32) -> u32 {
         b
     }
 }
-pub const IMB: u32 = bits(20, 4); // instantiations remembered
-pub const CMB: u32 = bits(20, 4); // nodes built in the context itself
+pub const IMB: u32 = bits(22, 4); // instantiations remembered
+pub const CMB: u32 = bits(23, 4); // nodes built in the context itself
 pub const PCB: u32 = bits(19, 3); // core forms of projections
-pub const NCB: usize = 1 << bits(16, 3); // constants and sorts with their levels put in
+pub const NCB: usize = 1 << bits(19, 3); // constants and sorts with their levels put in
 pub const KPMAX: usize = 1 << bits(24, 11);
 pub const POOL: usize = 1 << 26;
 /// Slots of `neg`, `fp` and `sc`, as powers of two: eight in the tiny build, so that two keys meet at one place there.
@@ -503,7 +505,7 @@ impl Kernel {
         }
         let e = *env(x.e);
         // nothing behind the range is read
-        let places = (x.k + e.len).min(r.range as u32);
+        let places = (x.k + e.len).min(r.extent());
         self.en.write -= 1 + places as i64 / 16;
         if self.en.write < 0 {
             self.en.over = true;
@@ -760,6 +762,12 @@ impl Kernel {
     pub(crate) fn e_levels_eq(&mut self, a: u32, b: u32) -> bool {
         a == b || self.lv.eq_lists(a, b)
     }
+    // Use all index bits even when the substitution table has over 64K slots.
+    // The full node and substitution are still compared at the selected slot.
+    #[inline(always)]
+    fn const_place(n: u32, ls: u32) -> usize {
+        unsafe { std::arch::x86_64::_mm_crc32_u32(ls, n) as usize & (NCB - 1) }
+    }
     /// The substitution under which the type, value or rules of the constant node n are read, n itself being read under
     /// ls. The number of levels must be the number of parameters. The hit is inlined at the callers; the miss is cold.
     #[inline(always)]
@@ -769,7 +777,7 @@ impl Kernel {
         }
         let r = nd(n);
         let ls = if r.flags & F_LP == 0 { 0 } else { ls };
-        let s = (n.wrapping_mul(0x9E3779B1) ^ ls.wrapping_mul(0x85EBCA77)) as usize >> 16 & (NCB - 1);
+        let s = Self::const_place(n, ls);
         // the table has NCB entries and s is masked; the key is the two words (n, ls)
         let e = unsafe { self.en.cc.get_unchecked(s) };
         let k = n as u64 | (ls as u64) << 32;
@@ -791,7 +799,7 @@ impl Kernel {
         if x >= 1 << 26 {
             limit("too many level substitutions")
         }
-        let s = (n.wrapping_mul(0x9E3779B1) ^ ls.wrapping_mul(0x85EBCA77)) as usize >> 16 & (NCB - 1);
+        let s = Self::const_place(n, ls);
         self.en.cc[s] = [n, ls, x];
         x
     }
@@ -876,7 +884,7 @@ impl Kernel {
                 continue;
             }
             let wide = r.range as u32 > crate::heap::MASK_BITS;
-            for i in x.k..(x.k + env(x.e).len).min(r.range as u32) {
+            for i in x.k..(x.k + env(x.e).len).min(r.extent()) {
                 if wide || r.mask >> i & 1 != 0 {
                     let [n, e] = entry(x.e, i - x.k);
                     todo.push(Cl { n, e, k: 0 })
@@ -1016,7 +1024,7 @@ impl Kernel {
         let mut vs = vec![0; v.len as usize];
         for i in 0..v.len {
             let used =
-                i < r.range as u32 && (r.flags & F_WIDE != 0 || i < crate::heap::MASK_BITS && r.mask >> i & 1 != 0);
+                i < r.extent() && (r.flags & F_WIDE != 0 || i < crate::heap::MASK_BITS && r.mask >> i & 1 != 0);
             vs[(v.len - 1 - i) as usize] = if used {
                 let [n, e] = entry(x.e, i);
                 self.plain_force(Cl { n, e, k: 0 }, memo)?

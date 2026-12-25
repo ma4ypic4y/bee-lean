@@ -391,7 +391,7 @@ impl Kernel {
         }
         let i = r.mask.trailing_zeros();
         #[cfg(audit)]
-        if top.0 != self.cl.chain.top() || r.range as usize > self.cl.chain.len() || i >= r.range as u32 {
+        if top.0 != self.cl.chain.top() || r.extent() as usize > self.cl.chain.len() || i >= r.extent() {
             limit("AUDIT: a variable outside the context")
         }
         #[cfg(audit)]
@@ -405,7 +405,7 @@ impl Kernel {
         // with a full range (heap.rs), so ranges are exact there, the root's is 0, and each binder on the way down
         // takes one off and has pushed its cell. The word in front of the first cell is NO_CELL, no stamp, all the same
         #[cfg(audit)]
-        for i in [0, i, r.range as u32 - 1] {
+        for i in [0, i, r.extent() - 1] {
             if unsafe { *top.0.add(i as usize) } != self.cl.chain.var(i) {
                 limit("AUDIT: the chain and the chain the other way round differ")
             }
@@ -500,7 +500,7 @@ impl Kernel {
     #[inline]
     fn low_from(&self, n: u32, d: u32) -> u32 {
         let r = nd(n);
-        if r.range as u32 <= d {
+        if r.bound_by(d) {
             return NONE32;
         }
         if d < MASK_BITS {
@@ -577,7 +577,7 @@ impl Kernel {
     #[cfg(audit)]
     fn low_all(&self, n: u32, d: u32) -> u32 {
         let r = nd(n);
-        if r.range as u32 <= d {
+        if r.bound_by(d) {
             return NONE32;
         }
         if r.flags & F_WIDE == 0 {
@@ -636,7 +636,14 @@ impl Kernel {
         let mut m = r.mask >> r.mask.trailing_zeros();
         // cells by their byte offset: 16 bytes each
         let (mut x, mut y) = ((old as usize) << 4, (new as usize) << 4);
+        // Long dependent let chains can otherwise make every moved stamp
+        // scan the entire context. A miss just rechecks the node.
+        let mut budget = 32;
         loop {
+            if budget == 0 {
+                return false;
+            }
+            budget -= 1;
             if m & 1 == 0 {
                 // between two variables that matter nothing is compared but the cells
                 let mut k = m.trailing_zeros();
@@ -1647,6 +1654,14 @@ impl Kernel {
             walk_both::trace_cl(cl(x as u32, (x >> 32) as u32));
             walk_both::trace_cl(cl(y as u32, (y >> 32) as u32))
         }
+        // Compare exact slot identities (including each slot's environment)
+        // and level substitutions before doing any work on a cache key.
+        if !self.ex.watch && !cfg!(flow_attack) && unsafe { Self::same_inputs(x, y) } {
+            self.audit_eq("same closure inputs", word_cl(x), word_cl(y));
+            if !asks!(self) {
+                return Ok(());
+            }
+        }
         // The key lies at a fixed address (`walk_ask::KEY`): `equal_slow` is not entered again between the question and
         // `keep`. It is called by `equal` and by the visit's machine code alone, and what runs in between (`walk_eq`,
         // `conv` and below) calls of the walk only `type_of`, `level_of` and what these need, none of which compares.
@@ -1687,7 +1702,12 @@ impl Kernel {
         #[cfg(any(audit, ask_both))]
         let asked = key.words();
         let (x, y) = (word_cl(x), word_cl(y));
-        let m = self.mark();
+        const _: () = {
+            assert!(std::mem::offset_of!(Clos, stop) == 0);
+            assert!(std::mem::offset_of!(Clos, etop) == 4);
+        };
+        // Same cursor pair as mark/release, saved as a single word.
+        let m = unsafe { std::ptr::addr_of!(self.cl).cast::<u64>().read_unaligned() };
         tick(4);
         let yes = self.walk_eq(x, y);
         walk_eq::pairs(yes);
@@ -1700,18 +1720,18 @@ impl Kernel {
             #[cfg(any(audit, ask_both))]
             unsafe { walk_ask::unchanged(&asked) }
             unsafe { keep(at) }
-            self.release(m);
+            unsafe { std::ptr::addr_of_mut!(self.cl).cast::<u64>().write_unaligned(m) };
             if self.ex.watch {
                 self.look_at(x, y)
             }
             return Ok(());
         }
-        self.release(m);
+        unsafe { std::ptr::addr_of_mut!(self.cl).cast::<u64>().write_unaligned(m) };
         #[cfg(walkonly)]
         return if walk_eq::count_only() { Ok(()) } else { no(MISMATCH) };
         #[allow(unreachable_code)]
         let r = self.conv(x, y);
-        self.release(m);
+        unsafe { std::ptr::addr_of_mut!(self.cl).cast::<u64>().write_unaligned(m) };
         if !r? {
             return no(MISMATCH);
         }

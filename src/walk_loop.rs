@@ -18,7 +18,8 @@
 //!
 //! Registers: r8 nodes (the record of node n at r8 + 8 n), r11 slots (the environments lie behind), rdi constants, r14 the
 //! first free item, r15 arguments left; rbx, rbp what is left of the two spines; r9, r10 the slot of variable 0 of x and
-//! y, their local binders counted in; ymm3 the pair in work with its counters, xmm1 the counters and the round; ymm-registers 0, 2, 4, rax,
+//! y, their local binders counted in (without binders: one-based indices instead of pointers);
+//! ymm3 the pair in work with its counters, xmm1 the counters and the round; ymm-registers 0, 2, 4, rax,
 //! rcx, rdx, rsi, r12, r13 free. In the loop with binders xmm5 holds what xmm1 holds in the other, and xmm1 is made anew
 //! for each pair: a side that was a variable has passed no binder.
 use super::*;
@@ -38,22 +39,18 @@ pub(super) static mut LKE_W_BASE: u64 = 0;
 /// Where the substituted level lists are remembered, for the machine code.
 #[no_mangle]
 static mut LKE_W_LISTS: u64 = 0;
-/// The level lists of two heads, remembered where the machine code found them the same number: 4096 entries of
+/// The level lists of two heads, remembered where the machine code found them the same number: 65536 entries of
 /// (level list of head x, ls of x, level list of head y, ls of y), 16 bytes each; `tiny` has 4. The answer depends on
 /// the level list of a head and the substitution of its environment, not on the head node: level lists are interned,
 /// so one constant's occurrences share them, and the key is the same for all. Key 0 is empty and stands for two empty
 /// lists, which are equal. Only nodes of the file (below 2^31) are written, and the answer stays true: level lists and
 /// substitutions never change. The plain version never reads it, so it needs no second table in the audit build;
 /// nothing is emptied when the engine's nodes are dropped (no node is in it).
-const HEADS_BITS: u32 = if cfg!(tiny) { 2 } else { 12 };
+const HEADS_BITS: u32 = if cfg!(tiny) { 2 } else { 16 };
 const HEADS: usize = 1 << HEADS_BITS;
 #[repr(C, align(16))]
 struct Heads([[u64; 2]; HEADS]);
 static mut LKE_W_HEADS: Heads = Heads([[0, 0]; HEADS]);
-/// Its address for the machine code, in one load.
-struct HeadsAt(*const u64);
-unsafe impl Sync for HeadsAt {}
-static LKE_W_HEADS_AT: HeadsAt = HeadsAt(&raw const LKE_W_HEADS as *const u64);
 /// The gather mask of the key: lanes 1 and 3 (the two environments' level substitutions), the others masked off.
 #[repr(C, align(16))]
 struct HeadsMask([u32; 4]);
@@ -528,7 +525,7 @@ std::arch::global_asm!(r"
     vpinsrq xmm0, xmm0, rax, \qimm
     jmp \plain
 .endm
-.macro LKE_W_PAIR gen root next binder begun=0
+.macro LKE_W_PAIR gen root next binder begun=0 more=0
 .if \begun == 0
     inc dword ptr [rip + {walk} + {pairs}]
 .if {trace}
@@ -599,8 +596,16 @@ std::arch::global_asm!(r"
     cmp dword ptr [r8 + rdx*8 + {o_tag}], {kw} << 24
     jae .Lkept\@
 .Lpush\@:
+.if \gen == 1
     add r14, 48
     jmp \next
+.else
+    # Only from ARGS, no REST. The item was already written in full.
+    dec r15d
+    jz .Lw_popped
+    add r14, 48
+    jmp \more
+.endif
 .endif
 .Llevels\@:
     # one node as both heads: the levels of the two environments, else the lists
@@ -628,11 +633,10 @@ std::arch::global_asm!(r"
     imul rdx, [rip + {mult}]
     shr rdx, 64 - {head_bits}
     shl edx, 4
-    add rdx, [rip + {heads_at}]
-    vpxor xmm4, xmm2, [rdx]
+    vpxor xmm4, xmm2, [rdx + {heads}]
     vptest xmm4, xmm4
     jz .Llists_yes\@
-    # a miss: today's way, the two lists by the memo of sub_list; the slot waits in xmm4 for the write
+    # a miss: today's way, the two lists by the memo of sub_list; the slot offset waits in xmm4 for the write
     vmovq xmm4, rdx
     mov esi, [r8 + r12*8 + {o_b}]
     mov eax, [r8 + r13*8 + {o_b}]
@@ -645,7 +649,7 @@ std::arch::global_asm!(r"
     or r13d, r12d
     js .Llists_yes\@
     vmovq rdx, xmm4
-    vmovdqu [rdx], xmm2
+    vmovdqu [rdx + {heads}], xmm2
 .Llists_yes\@:
     vpextrd edx, xmm0, 2
     mov eax, [r8 + rcx*8 + {o_tag}]
@@ -756,8 +760,7 @@ std::arch::global_asm!(r"
     imul rdx, [rip + {mult}]
     shr rdx, 64 - {head_bits}
     shl edx, 4
-    add rdx, [rip + {heads_at}]
-    vpxor xmm4, xmm2, [rdx]
+    vpxor xmm4, xmm2, [rdx + {heads}]
     vptest xmm4, xmm4
     jz \next
     vmovq xmm4, rdx
@@ -770,7 +773,7 @@ std::arch::global_asm!(r"
     or r13d, r12d
     js \next
     vmovq rdx, xmm4
-    vmovdqu [rdx], xmm2
+    vmovdqu [rdx + {heads}], xmm2
     jmp \next
 .Lcell\@:
     # position eax of the context (x or y) against the node edx, the engine's own for a variable: is it this variable's?
@@ -1008,8 +1011,8 @@ std::arch::global_asm!(r"
 .endm
 # variable \r of a side: its slot. \zero the slot of variable 0, \count where the side's own binders are counted
 .macro LKE_W_VAR gen r r32 zero count
-    mov \r32, [r8 + \r*8 + {o_a}]
 .if \gen
+    mov \r32, [r8 + \r*8 + {o_a}]
     cmp \r32, [rsp + \count]
     jae 6f
     # a binder of the comparison: position (binders open in all) - 1 - i
@@ -1018,10 +1021,16 @@ std::arch::global_asm!(r"
     shl \r, 32
     jmp 5f
 6:
-.endif
     neg \r
     mov \r, [\zero + \r*8]
 5:
+.else
+    # In gen 0 the base is the one-past slot index. An in-scope
+    # variable i has 0 < off+len-i <= SLOTS_MAX. rsi is scratch.
+    mov esi, \zero\()d
+    sub esi, [r8 + \r*8 + {o_a}]
+    mov \r, [r11 + rsi*8 - 8]
+.endif
 .endm
 # variable \r of a side of the pair of binders: its slot. \env the environment, \count the side's counter
 .macro LKE_W_LOOK r r32 env count
@@ -1070,9 +1079,9 @@ std::arch::global_asm!(r"
     call .Lw_shape
 .endm
 # the arguments of the pair in work, the last one first
-.macro LKE_W_ARGS gen
+.macro LKE_W_ARGS gen masked=0
 .Larg\@:
-.if \gen == 1
+.if (\gen == 1) || \masked
     shl qword ptr [rsp + 32], 1
     jc .Lnext\@
 .endif
@@ -1087,14 +1096,13 @@ std::arch::global_asm!(r"
     cmp ecx, edx
     je .Lsame\@
 .Ltwo\@:
-    vmovd xmm0, ecx
+    vpinsrd xmm0, xmm3, ecx, 0
     vpinsrd xmm0, xmm0, edx, 2
-    vpblendd xmm0, xmm0, xmm3, 10
 .if \gen
     vmovdqa xmm1, xmm5
 .endif
 .Lpair\@:
-    LKE_W_PAIR \gen, 0, .Lnext\@, .Lbinder\@
+    LKE_W_PAIR \gen, 0, .Lnext\@, .Lbinder\@, 0, .Lmore\@
 .Lbinder\@:
 .if \gen
     lea rax, [rip + .Lnext\@]
@@ -1126,10 +1134,15 @@ std::arch::global_asm!(r"
     .p2align 4
 .Lnext\@:
     dec r15d
+.if \gen == 1
     jz .Lend\@
+.else
+    jz .Lw_take
+.endif
+.Lmore\@:
     mov ebx, [r8 + rbx*8 + {o_a}]
     mov ebp, [r8 + rbp*8 + {o_a}]
-.if \gen
+.if \gen || \masked
     jmp .Larg\@
 .else
     mov ecx, [r8 + rbx*8 + {o_b}]
@@ -1170,9 +1183,9 @@ std::arch::global_asm!(r"
     # a variable on the side of x only
 .Lxonly\@:
     LKE_W_VAR \gen, rcx, ecx, r9, 20
-    mov eax, ecx
-    cmp eax, edx
+    cmp ecx, edx
     je .Lmaybe_x\@
+    mov eax, ecx
     # node 0 has a tag of its own (NIL): above BVAR is no variable and no node 0, equal is a variable again
     cmp byte ptr [r8 + rax*8 + {o_tag}], {bvar}
     ja .Lxpair\@
@@ -1182,9 +1195,8 @@ std::arch::global_asm!(r"
     jne .Lxpair\@
     inc dword ptr [rip + {walk} + {pairs}]
 .if {trace}
-    vpinsrd xmm2, xmm3, edx, 2
-    vmovq xmm0, rcx
-    vpblendd xmm0, xmm2, xmm0, 3
+    vpinsrq xmm0, xmm3, rcx, 0
+    vpinsrd xmm0, xmm0, edx, 2
 .if \gen
     vpxor xmm1, xmm1, xmm1
     vpblendd xmm1, xmm5, xmm1, 2
@@ -1201,9 +1213,8 @@ std::arch::global_asm!(r"
     je .Lnext\@
     jmp .Lw_no
 .Lxpair\@:
-    vpinsrd xmm2, xmm3, edx, 2
-    vmovq xmm0, rcx
-    vpblendd xmm0, xmm2, xmm0, 3
+    vpinsrq xmm0, xmm3, rcx, 0
+    vpinsrd xmm0, xmm0, edx, 2
 .if \gen
     vpxor xmm1, xmm1, xmm1
     vpblendd xmm1, xmm5, xmm1, 2
@@ -1214,8 +1225,7 @@ std::arch::global_asm!(r"
     # the node behind the variable is the other side's node (edx), no variable: closed, or in the same environment and no binder
     test dword ptr [r8 + rdx*8 + {o_range}], {open}
     jz .Lnext\@
-    mov rax, rcx
-    shr rax, 32
+    rorx rax, rcx, 32
     vpextrd esi, xmm3, 3
     cmp eax, esi
     jne .Lxpair\@
@@ -1227,9 +1237,9 @@ std::arch::global_asm!(r"
     # on the side of y only
 .Ly\@:
     LKE_W_VAR \gen, rdx, edx, r10, 16
-    mov eax, edx
-    cmp ecx, eax
+    cmp ecx, edx
     je .Lmaybe_y\@
+    mov eax, edx
     cmp byte ptr [r8 + rax*8 + {o_tag}], {bvar}
     ja .Lypair\@
     je .Lagain\@
@@ -1267,8 +1277,7 @@ std::arch::global_asm!(r"
 .Lmaybe_y\@:
     test dword ptr [r8 + rcx*8 + {o_range}], {open}
     jz .Lnext\@
-    mov rax, rdx
-    shr rax, 32
+    rorx rax, rdx, 32
     vpextrd esi, xmm3, 1
     cmp eax, esi
     jne .Lypair\@
@@ -1459,9 +1468,10 @@ lke_w_first:
 .Lw_take:
     cmp r14, [rsp + 48]
     je .Lw_yes
+    sub r14, 48
+.Lw_popped:
     cmp dword ptr [rip + {walk} + {pairs}], {most}
     ja .Lw_no
-    sub r14, 48
     vmovdqu ymm1, [r14 + 16]
     vmovdqu ymm3, [r14]
     mov ebx, [r14]
@@ -1475,11 +1485,20 @@ lke_w_first:
     mov r15, [r14 + 40]
     vptest ymm1, [rip + {others}]
     jnz .Lw_others
-    lea r9, [r11 + r9*8 - 8]
-    lea r10, [r11 + r10*8 - 8]
     vpinsrd xmm1, xmm1, dword ptr [rip + {walk} + {round}], 2
     LKE_W_ARGS 0
 .Lw_others:
+    # A proof bit alone needs no local-binder machinery. REST still
+    # requires the general loop, even if both counters are zero.
+    vmovq rax, xmm1
+    test rax, rax
+    jnz .Lw_bound
+    bt r15, 32
+    jc .Lw_bound
+    mov rsi, [r14 + 32]
+    vpinsrd xmm1, xmm1, dword ptr [rip + {walk} + {round}], 2
+    jmp .Lw_masked
+.Lw_bound:
     # the loop with binders reads k, l and the binders from [rsp] (LKE_W_VAR)
     vmovdqu [rsp], ymm3
     add r9d, [r14 + 20]
@@ -1496,6 +1515,7 @@ lke_w_first:
     mov eax, r15d
     neg eax
     shlx rax, [r14 + 32], rax
+.Lw_bound_mask:
     mov [rsp + 32], rax
     LKE_W_ARGS 1
     # The first pair of a comparison that is two spines of one constant: the registers are set as `.Lw_take` leaves
@@ -1516,10 +1536,11 @@ lke_w_first:
     vmovq rax, xmm1
     or rax, rsi
     jnz .Lw_first_others
-    lea r9, [r11 + r9*8 - 8]
-    lea r10, [r11 + r10*8 - 8]
     LKE_W_ARGS 0
 .Lw_first_others:
+    vmovq rax, xmm1
+    test rax, rax
+    jz .Lw_masked
     vmovdqu [rsp], ymm3
     vpextrd eax, xmm1, 1
     add r9d, eax
@@ -1532,8 +1553,16 @@ lke_w_first:
     mov eax, r15d
     neg eax
     shlx rax, rsi, rax
+    jmp .Lw_bound_mask
+.Lw_masked:
+    # Both counters zero and no REST. Preserve the proof mask across
+    # nested calls just as in gen 1, but keep the pair in ymm3 and the
+    # current counters and round in xmm1 as in gen 0.
+    mov eax, r15d
+    neg eax
+    shlx rax, rsi, rax
     mov [rsp + 32], rax
-    LKE_W_ARGS 1
+    LKE_W_ARGS 0, 1
 .Lw_yes:
     mov eax, 1
     jmp .Lw_out
@@ -1735,7 +1764,7 @@ lke_w_loop:
     many = const ((0xff & !(NARGS_64 as u32 - 1)) << 16), open = const OPEN, work = const WORK, kw = const KW,
     f_shape = sym Kernel::f_shape, shapes = const crate::shape::SH_AT, least = const LEAST,
     trace = const cfg!(any(audit, flow_trace)) as u32, remember = const REMEMBER, memo_last = const MEMO - 1,
-    head_bits = const HEADS_BITS, heads_at = sym LKE_W_HEADS_AT, mask = sym HEADS_MASK,
+    head_bits = const HEADS_BITS, heads = sym LKE_W_HEADS, mask = sym HEADS_MASK,
     o_stop = const offset_of!(Kernel, cl) + offset_of!(Clos, stop), o_etop = const offset_of!(Kernel, cl) + offset_of!(Clos, etop),
     slots_max = const SLOTS_MAX as u32, depth = const DEPTH as u32, envs_max_eu = const ENVS_MAX as u32 * EU,
     mask_bits = const crate::heap::MASK_BITS, nargs_64 = const NARGS_64, o_cell = const offset_of!(Rec, cell),

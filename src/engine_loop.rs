@@ -42,6 +42,12 @@
 //!     found by its two parts is the application, no tag is looked at. The file's table and the one of the other nodes
 //!     hold all kinds: there the tag is compared (rule 13). Two parts of the file: the file's table first, so the node has
 //!     the id everybody else finds (rule 4); then the engine's. State 0 knows that the function is no node of the file.
+//!     Immediately after insertion the function is fresh. No application can refer to it yet. The fresh
+//!     continuation may only look up existing arguments. Any miss requiring more work goes back to state 0
+//!     before joining the argument. Each new pair still goes into the first empty slot of the usual probe.
+//!     At a fresh continuation the function id is implicit: r10 - NU. Only a return or a call needs it in
+//!     eax. The packed pair for every join is in rbp, separate from the operand used to read the facts.
+//!     The full pair is still compared, and the file table also checks the tag.
 //!  8. A new application, a new binder has the record `facts` gives it; the audit and the shadow build compare them all.
 //!     A body with more variables than the mask tells apart, a full table and the narrow build go to Rust.
 //!  9. The stack has room: asked at each question that is not in the memo (`V_ROOM`), and each function of Rust asks. In
@@ -83,7 +89,7 @@ pub const AT: usize = 0x3200_0000_0000;
 pub(crate) const MASKS: usize = 8192;
 const SIDE: usize = MASKS + 512;
 const _: () = assert!(SIDE <= 3 * PAGE && std::mem::size_of::<Side>() <= SIDE - MASKS);
-pub(crate) const LMB: u32 = bits(if cfg!(oneplace) { 0 } else { 20 }, 4);
+pub(crate) const LMB: u32 = bits(if cfg!(oneplace) { 0 } else { 23 }, 4);
 /// Misses of one check that go by without a table that grows; a check of `mathlib` has far fewer.
 const LEFT: i64 = if cfg!(any(tiny, oneplace)) { 8 } else { 1 << 22 };
 /// When they are gone: as many again, of nodes that are no chain.
@@ -98,7 +104,7 @@ static mut LOST_KEYS: Option<Lost> = None;
 fn lost() -> &'static mut Lost {
     unsafe { LOST_KEYS.get_or_insert_with(Lost::new) }
 }
-const LNB: u32 = bits(16, 3);
+const LNB: u32 = bits(20, 3);
 const WB: u32 = bits(16, 2);
 /// Its first two pages hold `SD` and the masks.
 pub const IMT: usize = AT + 3 * PAGE;
@@ -115,7 +121,11 @@ pub const WIDE_END: usize = WIDE + (WSLOT << WB);
 /// kind (plain, levels, context) and one of five states (`STATES`).
 pub const DISP: usize = behind(WIDE_END, 1 << 24);
 pub const DISP_BYTES: usize = 8 << 16;
-const STATES: usize = 15;
+// State 15 continues a fresh application in the loop with levels.
+// The other two loops dispatch fresh applications by tag alone.
+const STATES: usize = 16;
+const FRESH: usize = SIDE + 32 * 8;
+const _: () = assert!(FRESH <= 3 * PAGE);
 const LNMASK: usize = ((1 << LNB) - 1) * 2;
 #[repr(C, align(32))]
 pub(crate) struct Side {
@@ -126,7 +136,8 @@ pub(crate) struct Side {
     pub selx: [u8; 32],
     one: [u8; 32],
     under: [u8; 16], // one variable less: what a body reads outside of its binder
-    pad: [u8; 16],
+    engine_bits: u64,
+    pad: [u8; 8],
     pub hash: u64, // `APP_MUL`
     pub left: i64, // misses this check may still have
     more: i64,     // and those behind them, chains not counted
@@ -179,7 +190,8 @@ pub(crate) fn loop_setup(cm: *mut [u32; 4]) {
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, APP, 0, 1, 0,
             ],
             under: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
-            pad: [0; 16],
+            engine_bits: E0 as u64 | (E0 as u64) << 32,
+            pad: [0; 8],
             hash: APP_MUL,
             left: LEFT,
             more: MORE,
@@ -198,6 +210,9 @@ pub(crate) fn loop_setup(cm: *mut [u32; 4]) {
             asking: 0,
             asked: 0,
         };
+        std::ptr::copy_nonoverlapping(
+            lke_doors.as_ptr().add(STATES * 32), (IMT - FRESH) as *mut u64, 32,
+        );
         let to = DISP as *mut u64;
         for flags in 0..256 {
             for s in 0..STATES {
@@ -260,7 +275,7 @@ extern "C" {
     fn lke_val_plain(k: *mut Kernel, n: u64, p: *const u32, x: u64, d: u64) -> u32;
     fn lke_val_levels(k: *mut Kernel, n: u64, p: *const u32, x: u64, d: u64) -> u32;
     fn lke_val_context(k: *mut Kernel, n: u64, p: *const u32, x: u64, d: u64) -> u32;
-    static lke_doors: [u64; STATES * 32];
+    static lke_doors: [u64; STATES * 32 + 32];
 }
 #[repr(C)]
 struct Spine {
@@ -354,7 +369,7 @@ impl Kernel {
             return n;
         }
         if r.tag == BVAR {
-            if r.range == RANGE_MAX {
+            if r.a as usize >= crate::clo::DEPTH {
                 limit("too many open binders")
             }
             return if TH { self.e_slot(p, r.a) } else { unsafe { *p.sub(r.a as usize) } };
@@ -427,7 +442,7 @@ impl Kernel {
     #[cfg(audit)]
     fn l_ctx_filled(&self, r: &Rec, p: *const u32) {
         let top = (p as usize - self.en.pool.as_ptr() as usize) / 4;
-        for i in (0..r.range as usize).filter(|&i| i >= crate::heap::MASK_BITS as usize || r.mask >> i & 1 != 0) {
+        for i in (0..r.extent() as usize).filter(|&i| i >= crate::heap::MASK_BITS as usize || r.mask >> i & 1 != 0) {
             let id = self.cl.chain[top - i];
             if self.en.cid[top - i] != id || self.cl.cells[id as usize].node != self.en.pool[top - i] {
                 limit("AUDIT: a node is made in the context, and `pool` has not the node of a variable it reads")
@@ -473,7 +488,7 @@ impl Kernel {
         }
         let (p0, v) = (self.en.ptop, m.trailing_zeros());
         self.e_deep();
-        for i in (0..r.range as u32).rev() {
+        for i in (0..r.extent()).rev() {
             let x = if i == v {
                 self.mk_sort(0)
             } else if r.mask >> i & 1 != 0 {
@@ -595,7 +610,7 @@ impl Kernel {
     #[inline(never)]
     unsafe fn l_redex<const K: u8>(&mut self, n: u32, t: *const u64, p: *const u32, ls: u32) -> Spine {
         let p0 = self.en.ptop;
-        let have = nd(n).range as u32;
+        let have = nd(n).extent();
         for i in (0..have).rev() {
             self.e_push_pool(*p.sub(i as usize))
         }
@@ -657,37 +672,43 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
     pop rbx
     V_GO jmp \m \st
 .endm
-# ---- the application with the parts rbx, not both of the file: in the table?
+# ---- rbp = function | (argument << 32). Neither move destroys the argument.
+# V_JOIN1 keeps the argument in rbx. V_JOIN2 keeps both words, in rbx and
+# rax, probing with esi. On a hit the returned id always goes into eax.
+# Input ids are zero extended. RORX with a count of 32 therefore produces
+# exactly the high half of the packed pair, leaving the operand intact.
 .macro V_PROBE m
-    mulx rcx, rcx, rbx
+    mulx rcx, rcx, rbp
     and ecx, r11d
     mov eax, [rdi + rcx*4]
-    cmp [r8 + rax*8 + 8], rbx
+    cmp [r8 + rax*8 + 8], rbp
     jne .Lcoll_\m
     V_NEXT \m 0
 .endm
-# rax applied to rbx
 .macro V_JOIN1 m st
-.if \st
-    mov ecx, eax
-    or ecx, ebx
-    jns .Lfile_\m
+    rorx rbp, rbx, 32
+    or rbp, rax
+.if \st == 1
+    test [r14 + {s_engine_bits}], rbp
+    jz .Lfile_\m
 .endif
-    shl rbx, 32
-    or rbx, rax
     V_PROBE \m
 .endm
-# the function on the stack applied to rax
 .macro V_JOIN2 m st
     pop rbx
-.if \st
-    mov ecx, eax
-    or ecx, ebx
-    jns .Lfile2_\m
+    rorx rbp, rax, 32
+    or rbp, rbx
+.if \st == 1
+    test [r14 + {s_engine_bits}], rbp
+    jz .Lfile_ret_\m
 .endif
-    shl rax, 32
-    or rbx, rax
-    V_PROBE \m
+    mulx rcx, rcx, rbp
+    and ecx, r11d
+    mov esi, [rdi + rcx*4]
+    cmp [r8 + rsi*8 + 8], rbp
+    jne .Lcoll_ret_\m
+    mov eax, esi
+    V_NEXT \m 0
 .endm
 # the value of the constant or sort rbx under the level substitution: rsi its key, rcx its place
 .macro V_LEAFAT
@@ -784,7 +805,6 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
     mov ecx, r13d
     crc32 rcx, rax
     and ecx, {cmask}
-    shl ecx, 4
     cmp [r12 + rcx], rax
     jne 1f
     cmp [r12 + rcx + 8], r13d
@@ -797,15 +817,13 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
     call .Lbody_\m\()_\kind
     V_WRITEC
 .else
-    # the window of eight entries from the lowest variable on, those that are not read masked away
+    # Use the unshifted window for byte masks, matching LKE_FASK in engine_force.
     shrx rax, [r8 + rbx*8], r13
-    tzcnt rcx, rax
-    shrx rax, rax, rcx
     cmp rax, 255
-    ja .Lfar_\m
+    ja .Lshift\@
     shl eax, 5
-    neg rcx
-    vmovdqu ymm0, [r9 + rcx*4 - 28]
+    vmovdqu ymm0, [r9 - 28]
+.Lmasked\@:
     vpand ymm0, ymm0, [r14 + rax - {masks}]
     lea rbp, [r15 + rbx]
     V_PLACE
@@ -817,23 +835,167 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
     call .Lbody_\m\()_\kind
     V_WRITE
 .endif
+.if \m != 2
+.Lshift\@:
+    tzcnt rcx, rax
+    shrx rax, rax, rcx
+    cmp rax, 255
+    ja .Lfar_\m
+    shl eax, 5
+    neg rcx
+    vmovdqu ymm0, [r9 + rcx*4 - 28]
+    jmp .Lmasked\@
+.endif
+.endm
+# Inline a hit and keep the original argument kind on a miss.
+.macro V_INLINE_ARG m st kind plain=0
+    # Keep the function in rax on a hit. Scratch rsi holds the
+    # context key or the byte offset of the eight-lane memo entry.
+.if \m == 2
+    shrx rsi, [r8 + rbx*8], r13
+    tzcnt rcx, rsi
+    neg rcx
+    mov esi, [r15 + rcx*4]
+    shl rsi, 32
+    or rsi, rbx
+    mov ecx, r13d
+    crc32 rcx, rsi
+    and ecx, {cmask}
+    cmp [r12 + rcx], rsi
+    jne .Largmiss\@
+    cmp [r12 + rcx + 8], r13d
+    jne .Largmiss\@
+    mov ebx, [r12 + rcx + 12]
+.else
+    shrx rsi, [r8 + rbx*8], r13
+    cmp rsi, 255
+    ja .Lshift\@
+    shl esi, 5
+    vmovdqu ymm0, [r9 - 28]
+.Lmasked\@:
+    vpand ymm0, ymm0, [r14 + rsi - {masks}]
+    # For level-free children only the binder depth belongs to the key.
+.if \plain
+    mov rbp, r13
+    shl rbp, 32
+    or rbp, rbx
+.else
+    lea rbp, [r15 + rbx]
+.endif
+    # V_PLACE shifted by one word. Leave room for the function
+    # above the key, in case this probe has to build its argument.
+    vmovdqu [rsp - 40], ymm0
+    mulx rsi, rsi, rbp
+    crc32 rsi, qword ptr [rsp - 24]
+    crc32 rsi, qword ptr [rsp - 16]
+    and esi, {imask}
+    cmp [r14 + rsi + 32], rbp
+    jne .Largmiss\@
+    vpxor ymm1, ymm0, [r14 + rsi]
+    vptest ymm1, ymm1
+    jnz .Largmiss\@
+    mov ebx, [r14 + rsi + 40]
+.endif
+.if \st == 2
+    jmp .Lstay_\m\()_2
+.else
+    V_JOIN1 \m \st
+.endif
+.Largmiss\@:
+    # Restore the original frame layout before a call or depth check.
+.if \st == 2
+    lea eax, [r10 - {nu}]
+.endif
+    push rax
+    dec qword ptr [r14 + {s_left}]
+    js .Larglost\@
+.if \m != 2
+    sub rsp, 32
+    push rbp
+    push rsi
+.else
+    push rsi
+    push rcx
+.endif
+    cmp rsp, [r14 + {s_end}]
+    jb .Ltoo_deep
+.if \plain
+    push r15
+    mov r15, r13
+    shl r15, 32
+    call .Lbody_0_\kind
+    pop r15
+.else
+    call .Lbody_\m\()_\kind
+.endif
+    pop rcx
+    pop rbp
+.if \m != 2
+    vmovdqu ymm0, [rsp]
+    add rsp, 32
+    vmovdqa [r14 + rcx], ymm0
+    mov [r14 + rcx + 32], rbp
+    mov [r14 + rcx + 40], eax
+.else
+    mov [r12 + rcx], rbp
+    mov [r12 + rcx + 8], r13d
+    mov [r12 + rcx + 12], eax
+.endif
+    V_JOIN2 \m \st
+.Larglost\@:
+    # The ordinary miss handler counts this miss itself.
+    inc qword ptr [r14 + {s_left}]
+    mov rax, rsi
+.if \plain
+    push r15
+    mov r15, r13
+    shl r15, 32
+    call .Lmiss_0
+    pop r15
+.else
+    call .Lmiss_\m
+.endif
+    V_JOIN2 \m \st
+.if \m != 2
+.Largfar\@:
+    # Lfar recomputes the window from rbx and r13.
+.if \st == 2
+    lea eax, [r10 - {nu}]
+.endif
+    push rax
+.if \plain
+    push r15
+    mov r15, r13
+    shl r15, 32
+    call .Lfar_0
+    pop r15
+.else
+    call .Lfar_\m
+.endif
+    V_JOIN2 \m \st
+.endif
+.if \m != 2
+.Lshift\@:
+    tzcnt rcx, rsi
+    shrx rsi, rsi, rcx
+    cmp rsi, 255
+    ja .Largfar\@
+    shl esi, 5
+    neg rcx
+    vmovdqu ymm0, [r9 + rcx*4 - 28]
+    jmp .Lmasked\@
+.endif
 .endm
 .macro V_ARGK m st kind
 .L\kind\()_\m\()_\st:
     cmp [r8 + rbx*8 + {o_range}], r13w
     jbe .Lstay_\m\()_\st
-    push rax
 .if \m == 1
-    call .Lfree_\kind
-.else
-    call .Lask_\m\()_\kind
-.endif
-    V_JOIN2 \m \st
-.if \m == 1
+    V_INLINE_ARG 1 \st \kind 1
 .L\kind\()_lp_\st:
-    push rax
-    call .Lask_1_\kind
-    V_JOIN2 1 \st
+    V_INLINE_ARG 1 \st \kind
+.else
+    V_INLINE_ARG \m \st \kind
 .endif
 .endm
 # any node rbx whose value is wanted
@@ -892,6 +1054,29 @@ std::arch::global_asm!(crate::heap::node_hash!(), r#"
     V_LOAD
     mov eax, eax
     ret
+.endm
+# ymm3 is the masked function, ymm2 the masked argument, rbp the complete key.
+# Only the tag differs when the function is the preceding fresh application:
+# OR with APP sets it either way. The sum contributes only nargs and work.
+.macro V_COMMIT m
+    vpor ymm2, ymm2, [r14 + {s_one}]
+    vpor ymm1, ymm3, ymm2
+    vpmaxuw ymm4, ymm3, ymm2
+    vpaddusb ymm5, ymm3, ymm2
+    vpblendw ymm3, ymm1, ymm4, 0x30
+    vpblendw ymm3, ymm3, ymm5, 0x80
+    vmovdqa [r8 + r10*8], ymm3
+    mov [r8 + r10*8 + 8], rbp
+    add r10d, {nu}
+    # The fresh continuation knows its function without a register.
+    pop rbx
+.if \m == 1
+    movzx ecx, word ptr [r8 + rbx*8 + {o_tag}]
+    jmp qword ptr [r14 + rcx*8 + {disp} + 128 * 15]
+.else
+    movzx ecx, byte ptr [r8 + rbx*8 + {o_tag}]
+    jmp qword ptr [r14 + rcx*8 - {fresh} + 64 * \m]
+.endif
 .endm
 .macro V_KIND m name other beta redex
 # ================ entries
@@ -1115,50 +1300,97 @@ lke_enter_\name:
 # ================ and the arguments, the last one down first
     V_ARG \m 0
     V_ARG \m 1
+    V_ARGK \m 2 app
+    V_ARGK \m 2 oth
+.if \m == 1
+.Lleaf_2:
+    V_LEAF ebx 1f
+    jmp .Lstay_1_2
+1:  lea eax, [r10 - {nu}]
+    push rax
+    call .Lleaf_new
+    V_JOIN2 1 0
+.endif
 .Lcoll_\m:
     test eax, eax
     je .Lnew_\m
     inc ecx
     and ecx, r11d
     mov eax, [rdi + rcx*4]
-    cmp [r8 + rax*8 + 8], rbx
+    cmp [r8 + rax*8 + 8], rbp
     jne .Lcoll_\m
     V_NEXT \m 0
-    # a new application: key rbx, free slot rcx (`app_new`, `app_facts`)
     .p2align 4
 .Lnew_\m:
 .if {makes}
     cmp r10d, [r14 + {s_efull}]
     jae .Lgrow_\m
     mov [rdi + rcx*4], r10d
-    mov eax, ebx
-    mov rcx, rbx
-    shr rcx, 32
-    vpand ymm1, ymm6, [r8 + rax*8]
-    vpand ymm2, ymm7, [r8 + rcx*8]
-    vpor ymm2, ymm2, [r14 + {s_one}]
-    vpor ymm3, ymm1, ymm2
-    vpmaxuw ymm4, ymm1, ymm2
-    vpaddusb ymm5, ymm1, ymm2
-    vpblendw ymm3, ymm3, ymm4, 0x30
-    vpblendw ymm3, ymm3, ymm5, 0x80
-    vmovdqa [r8 + r10*8], ymm3
-    mov [r8 + r10*8 + 8], rbx
-    mov eax, r10d
-    add r10d, {nu}
+    mov eax, ebp
+    vpand ymm3, ymm6, [r8 + rax*8]
+    vpand ymm2, ymm7, [r8 + rbx*8]
+    V_COMMIT \m
+.else
+    jmp .Lgrow_\m
+.endif
+    # After an argument returned: function in rbx, argument in rax.
+.Lcoll_ret_\m:
+    test esi, esi
+    je .Lnew_ret_\m
+    inc ecx
+    and ecx, r11d
+    mov esi, [rdi + rcx*4]
+    cmp [r8 + rsi*8 + 8], rbp
+    jne .Lcoll_ret_\m
+    mov eax, esi
     V_NEXT \m 0
+    .p2align 4
+.Lnew_ret_\m:
+.if {makes}
+    cmp r10d, [r14 + {s_efull}]
+    jae .Lgrow_\m
+    mov [rdi + rcx*4], r10d
+    vpand ymm3, ymm6, [r8 + rbx*8]
+    vpand ymm2, ymm7, [r8 + rax*8]
+    V_COMMIT \m
+.else
+    jmp .Lgrow_\m
+.endif
+    # r10 - NU and ymm3 still name the APP just inserted. No allocation
+    # happened in V_VAR or a successful memo probe. Reuse its facts,
+    # and search for the first empty slot without loading occupied nodes.
+    .p2align 4
+.Lvar_\m\()_2:
+    V_VAR ebx
+.Lstay_\m\()_2:
+.if {makes}
+    vpand ymm2, ymm7, [r8 + rbx*8]
+    rorx rbp, rbx, 32
+    lea rbp, [rbp + r10 - {nu}]
+    mulx rcx, rcx, rbp
+1:  and ecx, r11d
+    cmp dword ptr [rdi + rcx*4], 0
+    jne 2f
+    cmp r10d, [r14 + {s_efull}]
+    jae .Lgrow_\m
+    mov [rdi + rcx*4], r10d
+    V_COMMIT \m
+2:  inc ecx
+    jmp 1b
+.else
+    lea eax, [r10 - {nu}]
+    jmp .Lstay_\m\()_0
 .endif
 .Lgrow_\m:
-    mov rsi, rbx
+    mov rsi, rbp
     V_RUST {v_app}
     V_NEXT \m 1
     # both parts are nodes of the file: so may be the whole
-.Lfile2_\m:
-    xchg eax, ebx
+.Lfile_ret_\m:
+    # Match the ordinary join before probing the two tables.
+    mov ebx, eax
 .Lfile_\m:
-    shl rbx, 32
-    or rbx, rax
-    NODE_HASH rbx
+    NODE_HASH rbp
     movabs rsi, {ftab_at}
     and ecx, [r14 + {s_fmask}]
 1:  mov eax, [rsi + rcx*4]
@@ -1166,7 +1398,7 @@ lke_enter_\name:
     je 2f
     inc ecx
     and ecx, [r14 + {s_fmask}]
-    cmp [r8 + rax*8 + 8], rbx
+    cmp [r8 + rax*8 + 8], rbp
     jne 1b
     cmp byte ptr [r8 + rax*8 + {o_tag}], {app}
     jne 1b
@@ -1199,15 +1431,10 @@ lke_enter_\name:
     pop rbp
     pop rcx
     movzx esi, byte ptr [r8 + rcx*8 + {o_tag}]
-    mov ecx, eax
-    or ecx, ebp
-    js 2f
-    # both parts are nodes of the file
     shl rax, 32
     or rax, rbp
-    jmp .Lbind_rust
-2:  shl rax, 32
-    or rax, rbp
+    test [r14 + {s_engine_bits}], rax
+    jz .Lbind_rust
     NODE_HASH rax
     movabs rbp, {etab_at}
 3:  and ecx, [r14 + {s_omask}]
@@ -1329,6 +1556,8 @@ lke_enter_\name:
     V_KIND 0 plain {other0} {beta0} {redex0}
     V_KIND 1 levels {other1} {beta1} {redex1}
     V_KIND 2 context {other2} {beta2} {redex2}
+.Lfresh_end:
+    lea eax, [r10 - {nu}]
 .Lend:
     ret
     # a new binder: key rax, tag esi, free slot rcx of the table at rbp (`binder`, `facts`)
@@ -1428,12 +1657,18 @@ lke_doors:
     V_DOORS 0
     V_DOORS 1
     V_DOORS 2
+    V_ROWS .Lfresh_end .Lvar_1_2 .Lstay_1_2 .Lapp_1_2 .Loth_1_2 .Loth_1_2 .Lstay_1_2
+    V_ROWS .Lnobody .Lnobody .Lleaf_2 .Lapp_lp_2 .Loth_lp_2 .Loth_lp_2 .Lstay_1_2
+    V_ROWS .Lfresh_end .Lvar_0_2 .Lstay_0_2 .Lapp_0_2 .Loth_0_2 .Loth_0_2 .Lstay_0_2
+    V_ROWS .Lfresh_end .Lvar_2_2 .Lstay_2_2 .Lapp_2_2 .Loth_2_2 .Loth_2_2 .Lstay_2_2
     .popsection
 "#,
     nodes = const BASE, imt = const IMT, atab_at = const ATAB_AT, etab_at = const ETAB_AT, ftab_at = const FTAB_AT, nu = const NU, masks = const MASKS, nct = const (NCT - IMT), mul = const APP_MUL as i64,
-    wide = const (WIDE - IMT), wend = const (WIDE_END - IMT), wslot = const WSLOT, disp = const (DISP - IMT), imask = const IMASK, lnmask = const LNMASK, cmask = const (1u32 << CMB) - 1,
+    wide = const (WIDE - IMT), wend = const (WIDE_END - IMT), wslot = const WSLOT, disp = const (DISP - IMT), imask = const IMASK, lnmask = const LNMASK, cmask = const ((1u32 << CMB) - 1) << 4,
     neng = const offset_of!(Kernel, ex.neng), oleft = const offset_of!(Kernel, ex.oleft), mask_bits = const MASK_BITS, makes = const !cfg!(narrow) as u32,
     o_range = const offset_of!(Rec, range), o_tag = const offset_of!(Rec, tag), o_head = const offset_of!(Rec, head), o_work = const offset_of!(Rec, work), f_lp = const F_LP,
+    fresh = const FRESH,
+    s_engine_bits = const so(offset_of!(Side, engine_bits)),
     s_mult = const so(offset_of!(Side, mult)), s_hash = const so(offset_of!(Side, hash)), s_left = const so(offset_of!(Side, left)), s_more = const so(offset_of!(Side, more)), chain = const CHAIN, s_keep = const so(offset_of!(Side, keep)), s_selx = const so(offset_of!(Side, selx)), s_one = const so(offset_of!(Side, one)), s_under = const so(offset_of!(Side, under)),
     s_end = const so(offset_of!(Side, end)), s_eng = const so(offset_of!(Side, eng)), s_fmask = const so(offset_of!(Side, fmask)), s_amask = const so(offset_of!(Side, amask)), s_omask = const so(offset_of!(Side, omask)), s_efull = const so(offset_of!(Side, efull)),
     s_cm = const so(offset_of!(Side, cm)), s_d1 = const so(offset_of!(Side, d1)), s_wk = const so(offset_of!(Side, wk)), s_ser = const so(offset_of!(Side, ser)),
@@ -1446,6 +1681,7 @@ lke_doors:
 const _: () = assert!(std::mem::size_of::<(u64, u32)>() == 16 && offset_of!((u64, u32), 1) == 8);
 /// The memo's place in bytes: the bits of a hash that count.
 pub(crate) const IMASK: u32 = ((1u32 << LMB) - 1) << 6;
+const _: () = assert!(E0 == 1 << 31);
 const _: () = assert!(LMB <= 26 && DISP + DISP_BYTES - IMT < 1 << 31);
 const _: () = assert!(
     offset_of!(Rec, tag) == offset_of!(Rec, range) + 2

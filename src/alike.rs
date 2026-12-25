@@ -59,7 +59,7 @@ const BITS: u32 = if cfg!(tiny) {
 } else if cfg!(audit) {
     12
 } else {
-    21
+    24
 };
 /// Behind the entries, for each place one byte of the node's hash: a node that is new reads this byte, which is in the
 /// cache, and writes its entry, which nobody waits for. An entry is read where the byte is the same.

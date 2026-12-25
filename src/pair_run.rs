@@ -11,16 +11,18 @@
 //!
 //! **The front** (`LKE_PB_FRONT`) looks at eight nodes side by side and says of each where it goes (`.Lpb_go_to`):
 //! 1. A lane with nothing to do is passed over for good: an application whose function's type is no manifest Pi (c of the
-//!    node is 0) or whose argument has no td and is no sort or literal; a binder with a part that is not clean.
+//!    node is 0) or whose argument has no td and is no sort or literal; binders are always dispatched to their own handler.
 //! 2. A question goes to the run of its entry in `CACHE`, both halves of whose key were compared; without one, to MISS.
 //!    Tags that have no F_TD are never questions (`.Lpb_arg`): `let`, projections and numbers use c for something else.
-//! 3. F_CLEAN of a node needs the flags of its two parts at its turn. A part from before these eight nodes is done:
-//!    not clean now is not clean ever. A part among the eight may still
-//!    become clean, so such a node goes to `.Lpb_may`, which reads the flags at its turn: in the order of the nodes.
-//!    `.Lpb_may` writes F_CLEAN before the answer is known. So whatever ends in "not known" takes it away again
-//!    (`.Lpb_no`, each stop).
+//! 3. Each lane runs in node order. Only a successful program combines the
+//!    current child flags and writes F_ARG and, when warranted, F_CLEAN.
+//!    For REST and LIFTS the Rust completion in pair::settled does this.
+//!    A binder first checks the two current flags in .Lpb_binder.
 //! 4. What the front has found holds as long as no entry of `CACHE` gets another key. `program` and `forget` say so in
 //!    `FRONT.moved`, and a new front begins behind the node (or at it).
+//!    On a single insertion, .Lpb_go_to contains every pending hit's
+//!    encoded slot. Zero is a miss. Negative words designate handlers.
+//!    A pending miss tests the full key again in Rust.
 //! 5. The last eight of a part may be fewer: what lies behind the end is read and cut out of the mask.
 //!
 //! A gather takes a word for a number with a sign (`BELOW`), and it needs a register of ones each time, which it
@@ -57,13 +59,13 @@ mod places {
         pub static lke_pair_terms: [u64; 128];
         pub static lke_pair_levels: [u64; 5];
         pub static lke_pair_small: [u64; 50];
-        pub static lke_pair_ways: [u64; 8];
+        pub static lke_pair_ways: [u64; 9];
     }
 }
 /// Addresses in the machine code: for a program with so many layers (the last one: more); for so many blocks of terms
 /// (`s`, `k`, `c` up to 3, `o` up to 1); for so many blocks of levels (0: level operations, or more blocks); for a small
-/// program; then yes, lifted terms, more blocks of terms, no; and where the front sends a node: no program, both parts may be
-/// clean, a binder, plain code.
+/// program; then yes, lifted terms, more blocks of terms, no; and where the front sends a node: no program, reserved,
+/// a binder, plain code. The last address is a success with f and x still in registers.
 pub use places::{
     lke_pair_levels as LKE_PAIR_LEVELS, lke_pair_small as LKE_PAIR_SMALL, lke_pair_terms as LKE_PAIR_TERMS,
     lke_pair_visits as LKE_PAIR_VISITS, lke_pair_ways as LKE_PAIR_WAYS,
@@ -73,10 +75,8 @@ pub use places::{
 pub struct Front {
     /// not 0: an entry of `CACHE` has changed, so what the front knows of its eight nodes no longer holds
     pub moved: u32,
-    /// the id of the first of the front's eight
-    pub id: u32,
 }
-pub static mut FRONT: Front = Front { moved: 0, id: 0 };
+pub static mut FRONT: Front = Front { moved: 0 };
 std::arch::global_asm!(
     // the cells named at \at bring their words to \to
     ".macro LKE_PB_CELLS at, to",
@@ -267,7 +267,13 @@ std::arch::global_asm!(
     ".if \\lv",
     "  jnz .Lpb_no",
     ".else",
+    ".if \\f * \\x > 0",
+    "  jz .Lpb_loaded",
+    ".elseif \\f > 0",
+    "  jz .Lpb_need_x",
+    ".else",
     "  jz .Lpb_yes",
+    ".endif",
     "  jmp .Lpb_no",
     ".endif",
     ".endif",
@@ -287,7 +293,7 @@ std::arch::global_asm!(
     "  vpxor ymm3, ymm3, ymm4",
     "  vpxor ymm3, ymm3, ymmword ptr [rdx + 64]",
     "  vptest ymm3, ymm3",
-    "  jz .Lpb_yes",
+    "  jz .Lpb_loaded",
     "  jmp .Lpb_rest",
     ".elseif \\f + \\x == 0", // no such program: it would be always equal
     "  jmp .Lpb_no",
@@ -314,15 +320,12 @@ std::arch::global_asm!(
     ".macro LKE_PB_FRONT cut",
     "  lea r8, [rbp + r15 - 256]",
     "  vmovdqa ymm0, ymmword ptr [rip + .Lpb_records]",
-    "  add dword ptr [{FRONT} + 4], 32",
-    "  vpbroadcastd ymm1, dword ptr [{FRONT} + 4]", // the first one's id
     "  LKE_PB_G ymm3, r8 + ymm0 + 28",
     "  LKE_PB_G ymm4, r8 + ymm0 + 16",
     "  LKE_PB_G ymm5, r8 + ymm0 + 12",
     "  LKE_PB_G ymm6, r8 + ymm0 + 8",
     "  LKE_PB_G ymm7, r9 + ymm5*8 + 28",
     "  LKE_PB_G ymm8, r9 + ymm5*8 + 16",
-    "  LKE_PB_G ymm9, r9 + ymm6*8 + 28",
     "  vmovdqa ymm10, ymmword ptr [rip + .Lpb_own]",
     "  vpshufb ymm10, ymm10, ymm3",
     "  vpor ymm11, ymm7, ymm10", // what is no application asks for place 15
@@ -332,14 +335,6 @@ std::arch::global_asm!(
     "  vpcmpeqd ymm4, ymm4, ymmword ptr [rip + .Lpb_zero]",
     "  vpandn ymm4, ymm4, ymmword ptr [rip + .Lpb_bit6]",
     "  vpaddb ymm12, ymm12, ymm4",
-    "  vpcmpgtd ymm13, ymm1, ymm6", // a part from before these eight that is not clean will not be
-    "  vpcmpgtd ymm14, ymm1, ymm5",
-    "  vpandn ymm13, ymm9, ymm13",
-    "  vpandn ymm14, ymm7, ymm14",
-    "  vpor ymm13, ymm13, ymm14",
-    "  vpsrld ymm13, ymm13, 5",
-    "  vpandn ymm13, ymm13, ymmword ptr [rip + .Lpb_bit6]",
-    "  vpaddb ymm10, ymm10, ymm13",
     "  vpor ymm10, ymm10, ymm12",
     "  vpmovmskb r14d, ymm10",
     ".if \\cut",
@@ -363,17 +358,19 @@ std::arch::global_asm!(
     "  vpcmpeqd ymm6, ymm6, ymm3",
     "  vpand ymm5, ymm5, ymm6",
     "  vpand ymm4, ymm4, ymm5",
-    "  vmovdqa ymmword ptr [rip + .Lpb_found], ymm4",
     "  vpor ymm10, ymm10, ymmword ptr [rip + .Lpb_kinds]",
     "  vpcmpeqd ymm5, ymm10, ymmword ptr [rip + .Lpb_plain_question]",
     "  vblendvps ymm4, ymm10, ymm4, ymm5",
     "  vmovdqa ymmword ptr [rip + .Lpb_go_to], ymm4",
     ".endm",
     // the next lane of these eight that has something to do, or the next eight
-    ".macro LKE_PB_GO",
+    ".macro LKE_PB_GO first=0",
     "  tzcnt ecx, r14d",
     "  blsr r14d, r14d",
+    // The front just branched to .Lpb_next if the mask was empty.
+    ".if \\first == 0",
     "  jc .Lpb_next",
+    ".endif",
     "  movsxd rax, dword ptr [.Lpb_go_to + rcx]",
     "  lea rbx, [r15 + rcx*8 - 256]",
     "  mov edx, dword ptr [{CACHE} + 128 - 31 + rax + 16]",
@@ -413,40 +410,36 @@ std::arch::global_asm!(
     "  mov dword ptr [{FRONT}], 0",
     "  test rsi, rsi",
     "  jz .Lpb_end",
-    "  add rsi, rbp",
-    "  sub rsi, r9",
-    "  shr rsi, 3",
-    "  sub esi, 32",
-    "  mov dword ptr [{FRONT} + 4], esi",
     "  jmp .Lpb_next",
     ".balign 32",
-    ".Lpb_no:", // F_CLEAN stands there if both parts have it (`.Lpb_may`)
+    ".Lpb_no:", // Also used for revisiting an existing block.
     "  and dword ptr [rbp + rbx + 28], ~({F_CLEAN} << 8)",
-    "  jmp .Lpb_go",
-    ".Lpb_yes:",
-    "  or dword ptr [rbp + rbx + 28], {F_ARG} << 8",
+    "  LKE_PB_GO",
+    ".Lpb_yes:", // unconditional success dispatched directly from CACHE
+    "  mov edi, dword ptr [rbp + rbx + 8]",
+    ".Lpb_need_x:",
+    "  mov esi, dword ptr [rbp + rbx + 12]",
+    // LKE_PB_FIRST sets both. None of the visits, term comparisons,
+    // level checks or lifts changes rdi or rsi. Reload the child flags
+    // here, after all preceding lanes have finished.
+    ".Lpb_loaded:",
+    "  mov eax, dword ptr [r9 + rdi*8 + 28]",
+    "  and eax, dword ptr [r9 + rsi*8 + 28]",
+    "  and eax, {F_CLEAN} << 8",
+    "  or eax, {F_ARG} << 8",
+    "  or dword ptr [rbp + rbx + 28], eax",
     ".Lpb_go:",
     "  LKE_PB_GO",
     ".Lpb_next:",
     "  add r15, 256",
     "  jg .Lpb_tail",
     "  LKE_PB_FRONT 0",
-    "  LKE_PB_GO",
+    "  LKE_PB_GO 1",
     ".Lpb_tail:",
     "  cmp r15d, 256",
     "  jge .Lpb_end",
     "  LKE_PB_FRONT 1",
-    "  LKE_PB_GO",
-    ".Lpb_may:", // a question of a node whose parts may both be clean: F_CLEAN goes there before the answer
-    "  mov edi, dword ptr [rbp + rbx + 8]",
-    "  mov esi, dword ptr [rbp + rbx + 12]",
-    "  mov r11d, dword ptr [r9 + rdi*8 + 28]",
-    "  and r11d, dword ptr [r9 + rsi*8 + 28]",
-    "  and r11d, {F_CLEAN} << 8",
-    "  or dword ptr [rbp + rbx + 28], r11d",
-    "  mov eax, dword ptr [.Lpb_found + rcx]",
-    "  mov edx, dword ptr [{CACHE} + 128 - 31 + rax + 16]",
-    "  jmp qword ptr [{CACHE} + 128 - 31 + rax + 8]",
+    "  LKE_PB_GO 1",
     ".Lpb_binder:", // it is clean only if both parts are; is its type a sort?
     "  mov esi, dword ptr [rbp + rbx + 12]",
     "  test byte ptr [r9 + rsi*8 + 29], {F_CLEAN}",
@@ -461,11 +454,23 @@ std::arch::global_asm!(
     "  je .Lpb_go",
     "  lea rsi, [rbx + 32]",
     "  jmp .Lpb_from",
-    ".Lpb_miss:", // F_CLEAN stands there for the case that the answer is yes: it goes at each stop
+    ".Lpb_miss:",
     "  and dword ptr [rbp + rbx + 28], ~({F_CLEAN} << 8)",
     "  LKE_PB_STOP {MISS}, {BY_MISS}",
-    "  test al, al",
-    "  jz .Lpb_go",
+    "  cmp rax, 1",
+    "  jb .Lpb_go",
+    "  je .Lpb_replay",
+    // The mask in r14d has one bit per pending lane. Only a hit in the
+    // replaced slot needs replay. Only a hit has a positive encoding.
+    "  vmovd xmm1, eax",
+    "  vpbroadcastd ymm1, xmm1",
+    "  vpcmpeqd ymm1, ymm1, ymmword ptr [rip + .Lpb_go_to]",
+    "  vpmovmskb edx, ymm1",
+    "  test edx, r14d",
+    "  jnz .Lpb_replay",
+    "  mov edx, dword ptr [{CACHE} + 128 - 31 + rax + 16]",
+    "  jmp qword ptr [{CACHE} + 128 - 31 + rax + 8]",
+    ".Lpb_replay:",
     "  mov rsi, rbx", // its program is there: the node is met again
     "  jmp .Lpb_from",
     ".Lpb_rest:",
@@ -595,7 +600,7 @@ std::arch::global_asm!(
     "  add r8, 8",
     "  dec r10d",
     "  jnz 2b",
-    "  jmp .Lpb_yes",
+    "  jmp .Lpb_loaded",
     "4:", // nothing loose: the very node
     "  cmp eax, ecx",
     "  je 3b",
@@ -626,11 +631,12 @@ std::arch::global_asm!(
     ".rept 8",
     ".long 0",
     ".endr",
-    // What a node is, by its tag: 0 an application, 0x5f a binder, 0xaf all others. The front adds 0x40 if both parts may be
-    // clean. Bit 7: there is something to do; bits 4 and 5: a binder, plain code
+    // APP contributes zero. Binders go to .Lpb_binder (0x9f),
+    // remaining file nodes go to plain (0xaf). The optional type
+    // bit 0x40 does not change those handlers (see open_front).
     ".Lpb_own:",
     ".rept 2",
-    ".byte 0x0f, 0xaf, 0xaf, 0xaf, 0, 0x5f, 0x5f, 0xaf, 0xaf, 0xaf, 0xaf, 0xaf, 0x0f, 0x0f, 0x0f, 0x0f",
+    ".byte 0x0f, 0xaf, 0xaf, 0xaf, 0, 0x9f, 0x9f, 0xaf, 0xaf, 0xaf, 0xaf, 0xaf, 0x0f, 0x0f, 0x0f, 0x0f",
     ".endr",
     // what the argument is: 0x40 a tag with F_TD, to which 0x40 comes if both types are known; 0xa0 plain code. 15: of no
     // application
@@ -689,14 +695,13 @@ std::arch::global_asm!(
     ".globl lke_pair_ways",
     "lke_pair_ways:",
     ".quad .Lpb_yes, .Lpb_lifts, .Lpb_terms, .Lpb_no",
-    ".quad .Lpb_miss, .Lpb_may, .Lpb_binder, .Lpb_plain",
+    ".quad .Lpb_miss, .Lpb_no, .Lpb_binder, .Lpb_plain",
+    ".quad .Lpb_loaded",
     ".popsection",
-    // what the front says of the eight nodes at hand: where they go; the entry found for a question, or 0
+    // One vector: negative handler, zero miss, or positive slot encoding.
     ".pushsection .bss.lke_pair_run,\"aw\",@nobits",
     ".balign 32",
     ".Lpb_go_to:",
-    ".zero 32",
-    ".Lpb_found:",
     ".zero 32",
     ".popsection",
     HEADS = sym HEADS, CACHE = sym CACHE, OPS = sym OPS, LIFT = sym LIFT,
@@ -718,8 +723,8 @@ const _: () = {
     assert!(offset_of!(Rec, flags) == 29 && offset_of!(Rec, nargs) == 30 && PI == LAM + 1);
     assert!(NU == 4 && size_of::<Rec>() == 32 && size_of::<Head>() == 128);
     assert!(offset_of!(Ent, key) == 0 && offset_of!(Ent, run) == 8 && offset_of!(Ent, off) == 16);
-    assert!(size_of::<Ent>() == 32);
-    assert!(offset_of!(Cache, e) == 128 && offset_of!(Front, moved) == 0 && offset_of!(Front, id) == 4);
+    assert!(size_of::<Ent>() == 32 && CB < 26);
+    assert!(offset_of!(Cache, e) == 128 && offset_of!(Front, moved) == 0);
     assert!(F_CLEAN == 8 && F_TD == 64 && APP == 4 && LAM == 5 && NAT == 9 && BVAR == 1 && SORT == 2 && CONST == 3);
     assert!(PI == 6 && LET == 7 && PROJ == 8 && STR == 10 && BYTES == 11);
     assert!(offset_of!(LOp, key) == 0 && offset_of!(LOp, r) == 8 && size_of::<LOp>() == 16);

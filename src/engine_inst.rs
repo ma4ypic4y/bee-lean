@@ -127,11 +127,11 @@ impl Kernel {
     #[inline(always)]
     pub(crate) fn e_sub(&mut self, n: u32, p: *const u32, ls: u32, d: u32) -> u32 {
         let r = nd(n);
-        if r.range as u32 <= d && (ls == 0 || r.flags & F_LP == 0) {
+        if r.bound_by(d) && (ls == 0 || r.flags & F_LP == 0) {
             return n;
         }
         if r.tag == BVAR {
-            if r.range == RANGE_MAX {
+            if r.a as usize >= crate::clo::DEPTH {
                 limit("too many open binders")
             }
             return self.e_slot(p, r.a - d);
@@ -225,7 +225,7 @@ impl Kernel {
                     // nodes of the context: the cell of the lowest variable names all of them, at any depth; 0 when
                     // none is read (a wide mask may name some all the same)
                     key = [
-                        if m == 0 || r.range as u32 <= d { 0 } else { *self.en.cid.get_unchecked(pos - s0 as usize) },
+                        if m == 0 || r.bound_by(d) { 0 } else { *self.en.cid.get_unchecked(pos - s0 as usize) },
                         u32::MAX,
                         0,
                         0,
@@ -251,7 +251,7 @@ impl Kernel {
                             h = _mm_crc32_u64(h, self.e_slot(p, m.trailing_zeros()) as u64);
                             m &= m - 1
                         }
-                        for i in d.max(crate::heap::MASK_BITS - 1)..r.range as u32 {
+                        for i in d.max(crate::heap::MASK_BITS - 1)..r.extent() {
                             h = _mm_crc32_u64(h, self.e_slot(p, i - d) as u64)
                         }
                     }
@@ -267,7 +267,7 @@ impl Kernel {
                 }
                 slot = h as usize & ((1 << IMB) - 1);
                 let e = *self.en.im.get_unchecked(slot);
-                if e.n == n && e.dls == lsk << 6 | d && e.kind == 0 {
+                if e.n == n && e.dls == lsk << 6 | d {
                     if if big { e.e[1] == u32::MAX - 1 && self.e_big_key_eq(e.e[0], r, d, p) } else { e.e == key } {
                         self.e_hit("the memo of instantiation", e.r, |k| k.e_parts(n, r, p, lsk, d));
                         return e.r;
@@ -280,7 +280,7 @@ impl Kernel {
             if big {
                 key = [self.e_big_key(r, d, p), u32::MAX - 1, 0, 0]
             }
-            unsafe { *self.en.im.get_unchecked_mut(slot) = IMemo { n, dls: lsk << 6 | d, e: key, r: y, kind: 0 } }
+            unsafe { *self.en.im.get_unchecked_mut(slot) = IMemo { n, dls: lsk << 6 | d, e: key, r: y } }
         }
         y
     }
@@ -297,7 +297,7 @@ impl Kernel {
     /// one with the node in it: a thunk's number means another term in the next question.
     #[inline(never)]
     fn e_go_deep(&mut self, n: u32, r: &Rec, p: *const u32, lsk: u32, d: u32) -> u32 {
-        if r.range == RANGE_MAX {
+        if r.extent() as usize >= crate::clo::DEPTH {
             limit("too many open binders")
         }
         #[cfg(audit)]
@@ -307,7 +307,7 @@ impl Kernel {
             }
             self.en.deep_era = self.ex.era
         }
-        let len = (r.range as u32).saturating_sub(d) as usize;
+        let len = (r.extent()).saturating_sub(d) as usize;
         let key = |k: &mut Vec<u32>| {
             k.clear();
             k.extend([n, lsk, d]);
@@ -401,7 +401,7 @@ impl Kernel {
     #[inline(always)]
     pub(crate) fn e_sub_ctx(&mut self, n: u32, p: *const u32, d: u32) -> u32 {
         let r = nd(n);
-        if r.range as u32 <= d {
+        if r.bound_by(d) {
             return n;
         }
         // a wide mask may name variables the node does not have
@@ -415,7 +415,7 @@ impl Kernel {
             let pos = p.offset_from(self.en.pool.as_ptr()) as usize;
             let id = *self.en.cid.get_unchecked(pos - (r.mask >> d).trailing_zeros() as usize);
             let key = n as u64 | (id as u64) << 32;
-            let i = _mm_crc32_u64(d as u64, key) as usize & ((1 << CMB) - 1);
+            let i = _mm_crc32_u64(d as u64, key) as usize >> 4 & ((1 << CMB) - 1);
             let e = self.en.cm.as_ptr().add(i);
             if (e as *const u64).read() == key && (*e)[2] == d {
                 let y = (*e)[3];
@@ -449,7 +449,7 @@ impl Kernel {
                 let (mut x, mut k) = (n, p0);
                 loop {
                     let y = nd(x);
-                    if y.tag != APP || y.range as u32 <= d {
+                    if y.tag != APP || y.bound_by(d) {
                         break;
                     }
                     self.en.pool[k] = y.b;
@@ -486,7 +486,7 @@ impl Kernel {
                 let mut k = p0;
                 loop {
                     let y = nd(x);
-                    if y.tag != APP || y.range as u32 <= d && (ls == 0 || y.flags & F_LP == 0) {
+                    if y.tag != APP || y.bound_by(d) && (ls == 0 || y.flags & F_LP == 0) {
                         break;
                     }
                     self.en.pool[k] = y.b;
@@ -549,7 +549,7 @@ impl Kernel {
                 q = q.add(1);
                 m &= m - 1;
             }
-            for i in d.max(crate::heap::MASK_BITS - 1)..r.range as u32 {
+            for i in d.max(crate::heap::MASK_BITS - 1)..r.extent() {
                 if *q != *p.sub((i - d) as usize) {
                     return false;
                 }
@@ -560,7 +560,7 @@ impl Kernel {
     }
     #[inline(never)]
     fn e_big_key(&mut self, r: &Rec, d: u32, p: *const u32) -> u32 {
-        if self.en.kp.len() + 80 + r.range as usize > KPMAX {
+        if self.en.kp.len() + 80 + r.extent() as usize > KPMAX {
             self.en.kp.clear();
             clear_all(&mut self.en.im);
         }
@@ -582,7 +582,7 @@ impl Kernel {
             self.en.kp.push(v);
             m &= m - 1;
         }
-        for i in d.max(crate::heap::MASK_BITS - 1)..r.range as u32 {
+        for i in d.max(crate::heap::MASK_BITS - 1)..r.extent() {
             let v = unsafe { *p.sub((i - d) as usize) };
             self.en.kp.push(v)
         }
@@ -593,7 +593,7 @@ impl Kernel {
     fn e_go_redex(&mut self, n: u32, h: &Rec, p: *const u32, ls: u32) -> u32 {
         let k = nargs(n);
         let p0 = self.en.ptop as usize;
-        let have = h.range as usize;
+        let have = h.extent() as usize;
         let (mut b, mut j) = (h.b, 1);
         while j < k && nd(b).tag == LAM {
             b = nd(b).b;
@@ -726,7 +726,7 @@ impl Kernel {
         self.e_deep();
         let slot = unsafe { _mm_crc32_u64(_mm_crc32_u64(d as u64, n as u64), c as u64) } as usize & ((1 << IMB) - 1);
         let e = self.en.im[slot];
-        if e.n == n && e.dls == d && e.kind == 1 && e.e[0] == c {
+        if e.n == (n | 1) && e.dls == d && e.e[0] == c {
             return e.r;
         }
         let y = match r.tag {
@@ -752,7 +752,7 @@ impl Kernel {
             }
             _ => n,
         };
-        self.en.im[slot] = IMemo { n, dls: d, e: [c, 0, 0, 0], r: y, kind: 1 };
+        self.en.im[slot] = IMemo { n: n | 1, dls: d, e: [c, 0, 0, 0], r: y };
         y
     }
 
@@ -831,7 +831,8 @@ impl Kernel {
                 self.e_sync(len - 1 - i)
             }
         }
-        for j in crate::heap::MASK_BITS..r.range as u32 {
+        if r.extent() > len { limit("context shorter than the expression range") }
+        for j in crate::heap::MASK_BITS..r.extent() {
             self.e_sync(len - 1 - j)
         }
     }
@@ -887,7 +888,8 @@ impl Kernel {
             return self.l_ctx(x.n, p);
         }
         self.e_deep();
-        let len = (r.range as u32).max(1);
+        let len = r.extent().max(1);
+        if len as usize > DEPTH { limit("too many open binders") }
         self.en.ptop += len;
         if r.range as u32 <= crate::heap::MASK_BITS {
             let mut m = r.mask;

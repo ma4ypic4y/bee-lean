@@ -40,7 +40,10 @@ const NODES: u32 = 1 << 16;
 const ALL: u64 = 7 << 24;
 const STEP: u32 = 8;
 /// No look begins while the engine has so many nodes, 32 bytes each, that go only after the declaration.
+/// The nodes retained from earlier declarations must leave room for every
+/// new declaration to start with the same arithmetic checks available.
 const CROWD: u32 = E_KEEP + (1 << 24);
+const _: () = assert!(CROWD > E_KEEP && CROWD < E_MAX);
 /// Binders that a look may open, at the most: more variables at once than `SERIALS` end the run.
 const OPENED: u32 = 2 * STEPS as u32;
 
@@ -163,7 +166,7 @@ impl Kernel {
             return false;
         }
         let wide = r.range as u32 > crate::heap::MASK_BITS;
-        let n = env(x.e).len.min(r.range as u32);
+        let n = env(x.e).len.min(r.extent());
         if left == 0 || n > *seen {
             return true;
         }

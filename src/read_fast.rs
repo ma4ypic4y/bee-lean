@@ -7,7 +7,7 @@
 //! collected differences are looked at when the run of such lines ends, before anybody uses a node. If there is one,
 //! all lines of the run are taken back and read again with the cursor (`read_line`) and the plain reader, which alone
 //! refuses. Until then a handler may compute nonsense, but it cannot leave the tables: a child's id has at most 32
-//! bits, and NODES, LPSETS, PIB and the hashes of copies can be read for all of them; a name's number is compared before
+//! bits, and NODES, LPSETS and the hashes of copies can be read for all of them; a name's number is compared before
 //! it is used; what is written goes to the run's own nodes and names, and there is room for as many as the bytes in
 //! front of the loop can hold (`Fast::clear`, `Names::clear`).
 //!
@@ -139,6 +139,15 @@ const fn joined(first: bool) -> [u8; 32] {
     k[31] = 255;
     k
 }
+// LKE_APP packs this mask to zero words independently of validation.
+const _: () = {
+    let m = joined(false);
+    let mut i = 0;
+    while i < 32 {
+        assert!(i32::from_le_bytes([m[i], m[i + 1], m[i + 2], m[i + 3]]) <= 0);
+        i += 4;
+    }
+};
 const fn record(tag: u8, nargs: u8) -> [u8; 32] {
     put([0; 32], 28, &[tag, 0, nargs, 0])
 }
@@ -264,7 +273,7 @@ impl Run {
             lines = sym lke_read_lines,
             inout("eax") why, out("ecx") _, out("rdx") key,
             inout("rdi") self.q, inout("esi") self.own, inout("r8d") self.names, in("r9") self.steps, in("r10") self.li,
-            in("r11") NODES, inout("r12") LPSETS => _, inout("r13") PIB => _, in("r14") CLASS, in("r15") crate::alike::HASH_AT,
+            in("r11") NODES, inout("r12") LPSETS => _, out("r13") _, in("r14") CLASS, in("r15") crate::alike::HASH_AT,
             in("ymm8") self.other, in("ymm9") self.first, in("ymm10") self.up,
             out("ymm11") _, inout("ymm12") self.most, inout("ymm13") self.bad_text, inout("ymm14") self.bad, inout("ymm15") self.text,
             inout("ymm7") self.name_text,
@@ -413,9 +422,13 @@ impl Run {
         let own = self.own;
         let p = self.node();
         if *pa.add(29) & F_WIDE != 0 {
-            wide(&mut *(p as *mut Rec), &*(pf as *const Rec), &*(pa as *const Rec), TAG);
-            // the cursor meets it again and ends the run, if the line is what it looks like
-            if (*(pa as *const Rec)).range >= RANGE_MAX {
+            // The input has not been validated yet. Child indices can refer
+            // to this very slot. Read both before writing, even on failure.
+            let domain = (pf as *const Rec).read_unaligned();
+            let value = (pa as *const Rec).read_unaligned();
+            wide(&mut *(p as *mut Rec), &domain, &value, TAG);
+            // A forward reference or a saturated span needs the cursor.
+            if ty >= own || body >= own || value.range >= RANGE_MAX {
                 self.bad = _mm256_set1_epi8(-1)
             }
         } else {
@@ -434,9 +447,6 @@ impl Run {
         }
         (p.add(8) as *mut u64).write_unaligned(_mm_cvtsi128_si64(n) as u64);
         *(p.add(20) as *mut u32) = own;
-        if TAG == PI {
-            *pib(own) = body
-        }
         self.set_union(f, a);
         (*self.ex).enter(own);
         crate::alike::hash_node(own);
@@ -863,7 +873,7 @@ extern "C" {
 // One handler for each pair of digit counts, 41 instructions each with the jump to the next (counted here, not by the
 // machine). The compiler made 80 of the same steps: it moves what 81 branches have in common to one place, and pays
 // with registers.
-//   rdi q   ebx the next node   r8d names of the file, times 4   r9 steps   r10 li   r11 NODES   r12 LPSETS   r13 PIB   r14 CLASS
+//   rdi q   ebx the next node   r8d names of the file, times 4   r9 steps   r10 li   r11 NODES   r12 LPSETS   r13 scratch   r14 CLASS
 //   r15 the hashes of copies (`alike::hash_of`)   rbp FTAB   ymm7 name_text   rax 0 (for `cmpxchg`), rsi scratch (32 times li in `LKE_LAM`)
 //   ymm8 other   ymm9 first   ymm10 up   ymm13 bad_text   ymm14 bad   ymm15 text
 std::arch::global_asm!(
@@ -895,9 +905,17 @@ std::arch::global_asm!(
     "  jne .Llke_taken_\\state",
     "  LKE_DONE \\state",
     ".endm",
+    // After committing to a node, classify the next window in parallel with
+    // this node's dependent reads. Keep ymm0 and r13 live through LKE_RARE,
+    // including occupied slots. MISS discards both and returns to Rust.
+    ".macro LKE_LOOK",
+    "  vpaddb ymm0, ymm10, [rdi]",
+    "  vpmovmskb r13d, ymm0",
+    "  movzx r13d, word ptr [r14 + r13*2]",
+    ".endm",
     ".macro LKE_DONE state",
     "  add ebx, 4",
-    "  LKE_NEXT .Llke_\\state\\()_t",
+    "  jmp qword ptr [.Llke_\\state\\()_t + r13*8]",
     ".endm",
     ".macro LKE_LEAVE",
     "  mov esi, ebx",
@@ -913,33 +931,31 @@ std::arch::global_asm!(
     ".endm",
     ".macro LKE_RARE state",
     ".Llke_sets_\\state:", // not both plain: the two words decide (edx: their AND)
-    "  mov eax, [r12 + rsi]", // the first child's word
-    "  mov ecx, [r12 + rcx]", // the second child's
-    "  test edx, 0x40000000", // both there with td, the union beyond the first names: equal, or one has none
+    // Keep b in rcx for LKE_ENTER. Both loads zero-extend. If both
+    // have td and x == y or either word is -1, x & y already equals the
+    // selected word (x, y or x respectively). Without td use the full key.
+    "  mov eax, [r12 + rsi]",
+    "  mov esi, [r12 + rcx]",
+    "  test edx, 0x40000000",
     "  jz 6f",
-    "  cmp eax, ecx",
+    "  cmp esi, eax",
     "  je 7f",
-    "  cmp ecx, -1",
+    "  cmp esi, -1",
     "  je 7f",
     "  cmp eax, -1",
-    "  jne 6f",
-    "  mov eax, ecx",
-    "  jmp 7f",
+    "  je 7f",
     "6:",
-    "  mov rdx, rax",
-    "  shl rdx, 32",
-    "  or rdx, rcx", // the key: first << 32 | second
-    "  xor eax, eax",
+    "  shl rax, 32", // zero CRC32 seed
+    "  lea rdx, [rax + rsi]",
     "  crc32 rax, rdx",
     "  and eax, {UNIONS} - 1",
     "  shl eax, 4",
     "  add rax, [{UNIONS_AT}]",
     "  cmp rdx, [rax]",
     "  jne 8f",
-    "  mov eax, [rax + 8]",
+    "  mov edx, [rax + 8]",
     "7:",
-    "  mov [r12 + rbx], eax",
-    "  mov ecx, [r11 + rbx*8 + 12]", // b again: rcx held the second child's word
+    "  mov [r12 + rbx], edx",
     "  xor eax, eax",
     "  LKE_ENTER \\state",
     "8:",
@@ -957,12 +973,53 @@ std::arch::global_asm!(
     "  cmp rdx, [r11 + rax*8 + 8]",
     "  je 5f",
     "3:",
+    // FTAB has a power of two slots, at least 2^16. No wrap within
+    // a 256-slot block. At its edge probe one slot using the real mask.
+    // Every occupied slot still gets the full pair and tag comparison.
+    "  cmp cl, 251",
+    "  ja 4f",
+    "  xor eax, eax",
+    "  cmpxchg dword ptr [rbp + rcx*4 + 4], ebx",
+    "  je 1f",
+    "  cmp rdx, [r11 + rax*8 + 8]",
+    "  je .Llke_tag_\\state\\()_1",
+    "  xor eax, eax",
+    "  cmpxchg dword ptr [rbp + rcx*4 + 8], ebx",
+    "  je 1f",
+    "  cmp rdx, [r11 + rax*8 + 8]",
+    "  je .Llke_tag_\\state\\()_2",
+    "  xor eax, eax",
+    "  cmpxchg dword ptr [rbp + rcx*4 + 12], ebx",
+    "  je 1f",
+    "  cmp rdx, [r11 + rax*8 + 8]",
+    "  je .Llke_tag_\\state\\()_3",
+    "  xor eax, eax",
+    "  cmpxchg dword ptr [rbp + rcx*4 + 16], ebx",
+    "  je 1f",
+    "  cmp rdx, [r11 + rax*8 + 8]",
+    "  je .Llke_tag_\\state\\()_4",
+    "  add ecx, 4",
+    "  jmp 3b",
+    "4:",
     "  inc ecx",
     "  and ecx, dword ptr [{MASK}]",
     "  xor eax, eax",
     "  cmpxchg dword ptr [rbp + rcx*4], ebx",
     "  jne 2b",
+    "1:",
     "  LKE_DONE \\state",
+    ".Llke_tag_\\state\\()_1:",
+    "  add ecx, 1",
+    "  jmp 5f",
+    ".Llke_tag_\\state\\()_2:",
+    "  add ecx, 2",
+    "  jmp 5f",
+    ".Llke_tag_\\state\\()_3:",
+    "  add ecx, 3",
+    "  jmp 5f",
+    ".Llke_tag_\\state\\()_4:",
+    "  add ecx, 4",
+    "  jmp 5f",
     "5:",
     "  movzx eax, byte ptr [r11 + rax*8 + 28]",
     "  cmp al, [r11 + rbx*8 + 28]",
@@ -1071,6 +1128,7 @@ std::arch::global_asm!(
     ".else",
     "  mov rdi, rdx",
     ".endif",
+    "  LKE_LOOK",
     "  vpand ymm3, ymm8, [r11 + rsi*8]", // the two records, see `Run::binder`
     "  vpand ymm4, ymm8, [r11 + rcx*8]",
     "  vpsubusb ymm3, ymm3, [{K} + 320]",
@@ -1084,9 +1142,6 @@ std::arch::global_asm!(
     "  vpaddusb ymm5, ymm5, [{K} + \\tag\\()_record]",
     "  vpblendd ymm5, ymm5, ymm2, 0x0C",
     "  vmovdqa [r11 + rbx*8], ymm5",
-    ".ifc \\state, chain",
-    "  vpextrd dword ptr [r13 + rbx], xmm2, 1",
-    ".endif",
     "  mov [r11 + rbx*8 + 20], ebx",
     "  LKE_HASH \\tag\\()_mix",
     "  test dword ptr [r11 + rbx*8 + 26], 0x100FFFF", // closed, and no parameter of a level: no work
@@ -1110,19 +1165,22 @@ std::arch::global_asm!(
     "  vpor ymm14, ymm14, ymm0",
     "  vpblendd ymm2, ymm10, [rdi + \\la + 6 + \\lf - 8], 0x03", // fn's last 8 digits into dwords 0, 1; the rest from UP
     "  vpblendd ymm2, ymm2, [rdi + \\la - 16], 0x0C", // arg's last 8 digits into dwords 2, 3
+    ".if (\\la == 9) || (\\lf == 9)",
+    "  vmovdqu xmm1, [rdi]",
+    ".endif",
+    "  lea rdi, [rdi + r10 + \\la + \\lf + 29]",
+    "  LKE_LOOK",
     "  vpsubusb ymm2, ymm2, [{ENDS} + 32*\\i]",
     "  vpmaddubsw ymm2, ymm2, [{K} + 224]",
     "  vpmaddwd ymm2, ymm2, [{K} + 256]",
-    "  vpackusdw ymm2, ymm14, ymm2", // zeros in dwords 0, 1, 4, 5; ids in 2, 3; APP | 1 << 16 in 7
+    "  vpackusdw ymm2, ymm8, ymm2", // zeros in dwords 0, 1, 4, 5; ids in 2, 3; APP | 1 << 16 in 7
     "  vpmaddwd ymm2, ymm2, [{K} + 288]",
     ".if (\\la == 9) || (\\lf == 9)",
-    "  vmovdqu xmm1, [rdi]",
     "  vpshufb xmm1, xmm1, [{LEADS} + 16*\\i]",
     "  vpsubusb xmm1, xmm1, [{K} + 96]",
     "  vpmulld xmm1, xmm1, [{K} + 112]",
     "  vpaddd ymm2, ymm2, ymm1",
     ".endif",
-    "  lea rdi, [rdi + r10 + \\la + \\lf + 29]",
     "  vpextrd esi, xmm2, 2",
     "  vpextrd ecx, xmm2, 3",
     "  vpand ymm3, ymm9, [r11 + rsi*8]", // the two records
@@ -1135,8 +1193,15 @@ std::arch::global_asm!(
     "  vpaddusb ymm5, ymm5, ymm2", // record, fn and arg, tag and nargs in one
     "  vmovdqa [r11 + rbx*8], ymm5",
     "  mov edx, [r11 + rsi*8 + 16]", // td
-    "  mov edx, [r13 + rdx]",
+    // The full record store already wrote c = 0. Both joined masks
+    // clear dword 4, and vpackusdw takes its two words from nonpositive
+    // dwords of ymm8. The optional ninth digit uses VEX.128 (zero high
+    // lane). Only a Pi replaces this zero, exactly as in app_td.
+    "  cmp byte ptr [r11 + rdx*8 + 28], {PI}",
+    "  jne 7f",
+    "  mov edx, [r11 + rdx*8 + 12]",
     "  mov [r11 + rbx*8 + 16], edx",
+    "7:",
     "  LKE_HASH {MIX_APP}",
     "  LKE_SETS {APP}, chain",
     ".endm",
@@ -1215,6 +1280,7 @@ std::arch::global_asm!(
     "  mov [r12 + rbx], esi",
     "  vpaddb ymm15, ymm15, [r9 + rbx*8]",
     "  lea rdi, [rdi + r10 + \\n + \\l + 34]",
+    "  LKE_LOOK",
     "  mov ecx, [r11 + rbx*8 + 12]", // b (the list of levels): the seed of the hash
     "  LKE_ENTER chain, 1",
     ".endm",
@@ -1361,7 +1427,6 @@ std::arch::global_asm!(
     "  movabs rbp, {FTAB}",
     ".endif",
     "  movabs r12, {LPSETS}",
-    "  movabs r13, {PIB}",
     "  LKE_NEXT .Llke_named_t",
     "3:", // eight bytes or more
     "  crc32 rdx, qword ptr [rsi]",
@@ -1581,7 +1646,7 @@ std::arch::global_asm!(
     F_WIDE = const F_WIDE, AGAIN = const AGAIN, LAM0 = const LAM0, NINE = const NINE,
     K = sym K, LOW = sym LOW, SPAN = sym SPAN, ENDS = sym ENDS, LEADS = sym LEADS,
     MIX_APP = const crate::alike::MIX as i32, MIX_LAM = const crate::alike::MIX_LAM as i32, MIX_PI = const crate::alike::MIX_PI as i32, UNIONS_AT = sym UNIONS_AT,
-    UNIONS = const UNIONS, MISS = const MISS, CHAIN = const CHAIN, NAME = const NAME, LPSETS = const LPSETS_AT, PIB = const PIB_AT,
+    UNIONS = const UNIONS, MISS = const MISS, CHAIN = const CHAIN, NAME = const NAME, LPSETS = const LPSETS_AT,
     CONSTS = sym CONSTS, AGAINST_CONST = sym AGAINST_CONST, PLAIN = sym PLAIN, LIST_TABLE = sym LIST_TABLE, LISTS = const LISTS, MIX = const MIX,
     LIST_SLOTS = const LIST_SLOTS, LIST_BITS = const LIST_SLOTS.trailing_zeros(), CONST0 = const CONST0, BODY0 = const BODY0,
     INFOS = const crate::heap::HEAP_END, INF_KIND = const std::mem::offset_of!(crate::info::Info, kind),
@@ -1762,7 +1827,7 @@ pub struct Fast {
 }
 impl Default for Fast {
     fn default() -> Fast {
-        assert!(LPSETS as usize == LPSETS_AT && PIB as usize == PIB_AT);
+        assert!(LPSETS as usize == LPSETS_AT);
         Fast { nodes: Count::new(), names: Count::new(), filled: 0, slow: 0, taken_back: 0, kept: 0 }
     }
 }
@@ -2116,14 +2181,13 @@ impl Kernel {
         unsafe {
             *rec(end) = Rec::default();
             *lps(end) = 0;
-            *pib(end) = 0;
         }
     }
     /// The audit's question: is something left of the nodes from .. to, none of which is there?
     #[cfg(audit)]
     fn alive(&self, from: u32, to: u32) {
         for n in ids(from, to) {
-            if unsafe { *(rec(n) as *const [u64; 4]) != [0; 4] || *lps(n) != 0 || *pib(n) != 0 } {
+            if unsafe { *(rec(n) as *const [u64; 4]) != [0; 4] || *lps(n) != 0 } {
                 limit(&format!("AUDIT: the node {} is not there, and its record says something", number_of(n) - 1))
             }
         }
@@ -2132,12 +2196,12 @@ impl Kernel {
     /// the next one, and that is clear (`nothing_behind`).
     #[cold]
     fn take_back(&mut self, first: u32) {
+        crate::heap::forget_extent();
         let n = number_of(self.ex.nfile - first) as usize;
         self.ex.leave(first, self.ex.nfile);
         unsafe {
             clear(rec(first) as usize, n * 32);
             clear(lps(first) as usize, n * 4);
-            clear(pib(first) as usize, n * 4);
         }
         #[cfg(audit)]
         self.alive(first, self.ex.nfile + 8 * NU);
