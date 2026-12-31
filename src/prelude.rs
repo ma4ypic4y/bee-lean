@@ -605,11 +605,12 @@ impl Kernel {
     /// the type is no proposition.
     fn has_ctors(&mut self, t: NameId, ctors: &[(NameId, u32)]) -> bool {
         let level = self.lv.mk(LNode::Succ(0));
-        self.env.get(t).is_some_and(|d| {
-            d.uparams.is_empty() && matches!(self.node(d.ty), crate::heap::Node::Sort(l) if l == level)
-        }) && ctors.iter().all(|&(n, fields)| {
-            self.env.ctor(n).is_some_and(|c| c.induct == t && c.num_params == 0 && c.num_fields == fields)
-        })
+        let Some(d) = self.env.get(t) else { return false };
+        d.uparams.is_empty()
+            && matches!(self.node(d.ty), crate::heap::Node::Sort(l) if self.lv.eq(l, level))
+            && ctors.iter().all(|&(n, fields)| {
+                self.env.ctor(n).is_some_and(|c| c.induct == t && c.num_params == 0 && c.num_fields == fields)
+            })
     }
 
     fn report(&mut self, name: NameId, ok: bool, what: &str) {
@@ -713,6 +714,35 @@ impl Kernel {
         self.pre.ops.get(&n) == Some(&op)
     }
 
+    /// Compare the file's term with a prelude template, without reducing either term.
+    /// Only the spelling of a universe may differ; level lists still match in declaration order.
+    fn same_prelude_term(&mut self, a: ExprId, b: ExprId) -> bool {
+        use crate::heap::Node::*;
+        if a == b {
+            return true;
+        }
+        let mut pending = vec![(a, b)];
+        let mut seen = IdSet::default();
+        while let Some((a, b)) = pending.pop() {
+            if a == b || !seen.insert((a, b)) {
+                continue;
+            }
+            match (self.node(a), self.node(b)) {
+                (Sort(u), Sort(v)) if self.lv.eq(u, v) => {}
+                (Const(n, us), Const(m, vs)) if n == m && self.lv.eq_lists(us, vs) => {}
+                (App(f, x), App(g, y)) | (Lam(f, x), Lam(g, y)) | (Pi(f, x), Pi(g, y)) => {
+                    pending.extend([(f, g), (x, y)]);
+                }
+                (Let(t, v, x), Let(s, w, y)) => pending.extend([(t, s), (v, w), (x, y)]),
+                (Proj(n, i, x), Proj(m, j, y)) if (n, i) == (m, j) => pending.push((x, y)),
+                (NatLit(_), NatLit(_)) if self.ex.natval(a) == self.ex.natval(b) => {}
+                (BVar(i), BVar(j)) | (StrLit(i), StrLit(j)) | (BytesLit(i), BytesLit(j)) if i == j => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// The value of `name` if it is a monomorphic definition whose type is exactly `ty`.
     fn op_value(&mut self, name: NameId, ty: ExprId) -> Option<ExprId> {
         let d = self.env.get(name)?;
@@ -721,7 +751,7 @@ impl Kernel {
         }
         let Kind::Def { value, .. } = &d.kind else { return None };
         let (value, dty) = (*value, d.ty);
-        if self.same_term(dty, ty) {
+        if self.same_prelude_term(dty, ty) {
             Some(value)
         } else {
             None
@@ -766,7 +796,7 @@ impl Kernel {
     ) -> bool {
         let Some(d) = self.env.get(name) else { return false };
         let dty = d.ty;
-        if d.name != name || d.uparams.len() != nuparams || !self.same_term(dty, ty) {
+        if d.name != name || d.uparams.len() != nuparams || !self.same_prelude_term(dty, ty) {
             return false;
         }
         let Some(ind) = self.env.induct(name) else { return false };
@@ -808,7 +838,7 @@ impl Kernel {
     ) -> bool {
         let Some(d) = self.env.get(name) else { return false };
         let dty = d.ty;
-        if d.name != name || d.uparams.len() != nuparams || !self.same_term(dty, ty) {
+        if d.name != name || d.uparams.len() != nuparams || !self.same_prelude_term(dty, ty) {
             return false;
         }
         let Some(ind) = self.env.induct(name) else { return false };
@@ -827,7 +857,7 @@ impl Kernel {
         for &(cn, cidx, cnp, cnf, cty) in ctors.iter() {
             let Some(cd) = self.env.get(cn) else { return false };
             let dty = cd.ty;
-            if cd.uparams.len() != nuparams || !self.same_term(dty, cty) {
+            if cd.uparams.len() != nuparams || !self.same_prelude_term(dty, cty) {
                 return false;
             }
             let Some(c) = self.env.ctor(cn) else { return false };
@@ -1974,7 +2004,7 @@ impl Kernel {
             return false;
         }
         match self.build_terms(&blk.body, &uparams) {
-            Some((_, root, Some(t))) => self.same_term(value, root) && self.same_term(dty, t),
+            Some((_, root, Some(t))) => self.same_prelude_term(value, root) && self.same_prelude_term(dty, t),
             _ => false,
         }
     }
@@ -2018,7 +2048,7 @@ impl Kernel {
             _ => return false,
         };
         let Some((exprs, root, _)) = self.build_terms(&blk.body, &uparams) else { return false };
-        if !self.same_term(dty, root) {
+        if !self.same_prelude_term(dty, root) {
             return false;
         }
         let Some(ind) = self.env.induct(name) else { return false };
@@ -2062,7 +2092,7 @@ impl Kernel {
             }
             let Some(cd) = self.env.get(cname) else { return false };
             let dty = cd.ty;
-            if cd.uparams.len() != nup || !self.same_term(dty, cty) {
+            if cd.uparams.len() != nup || !self.same_prelude_term(dty, cty) {
                 return false;
             }
             let Some(c) = self.env.ctor(cname) else { return false };
